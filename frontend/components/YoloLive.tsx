@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SwitchCamera, X } from "lucide-react";
+import { ChevronLeft, SwitchCamera, X } from "lucide-react";
 import { userErrorMessage } from "../utils/errors";
 
 interface Box { x1: number; y1: number; x2: number; y2: number; label: string; conf: number; cls: number }
@@ -160,6 +160,7 @@ export function YoloLive({ onClose }: { onClose: () => void }) {
       <video ref={video} className={[specchio && "mirror", riempi && "fill"].filter(Boolean).join(" ") || undefined} playsInline muted />
       <canvas ref={overlay} onClick={cambiaVista} />
       <div className="yolo-live-bar">
+        <button type="button" onClick={onClose} aria-label="Indietro" title="Indietro"><ChevronLeft size={19} /></button>
         <span className="yolo-live-fps">{fps ? `${fps.toFixed(1)} fps` : "…"}{risoluzione && ` · ${risoluzione}`}</span>
         <span className="yolo-live-count">{conteggio.map(([label, n]) => `${label}${n > 1 ? ` ×${n}` : ""}`).join(" · ")}</span>
         {camere.length > 1 && <button type="button" className="yolo-live-cam" onClick={prossimaCamera} aria-label="Cambia fotocamera" title="Cambia fotocamera"><SwitchCamera size={18} /><small>{Math.max(1, camere.indexOf(traccia.current?.getSettings().deviceId ?? "") + 1)}/{camere.length}</small></button>}

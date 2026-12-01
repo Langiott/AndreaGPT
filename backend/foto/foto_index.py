@@ -3,6 +3,7 @@
 Worker persistente (json_serve): Node scarica una foto alla volta via ADB e chiede "analyze"; l'originale viene poi cancellato.
 Tutto lo stato vive in <dir>/foto.sqlite, <dir>/thumbs/<id>.jpg e <dir>/volti/<id>.jpg.
 """
+import hashlib
 import json
 import os
 import sqlite3
@@ -44,6 +45,8 @@ CATEGORIE = {
     "oggetti": "una foto di un oggetto o di un attrezzo",
 }
 CON_TESTO = {"documento", "scontrino", "etichetta", "screenshot", "schermo"}
+CESTINO_CATEGORIE = {"documento", "scontrino", "etichetta", "screenshot", "schermo"}
+SOGLIA_SFOGLIA = float(os.environ.get("FOTO_SOGLIA_SFOGLIA", "45"))
 YOLO_IT = {
     "person": "persona", "bicycle": "bicicletta", "car": "auto", "motorcycle": "moto", "bus": "autobus", "truck": "camion", "boat": "barca",
     "traffic light": "semaforo", "bench": "panchina", "bird": "uccello", "cat": "gatto", "dog": "cane", "horse": "cavallo",
@@ -60,6 +63,7 @@ db = None
 dati = ""
 modelli = {}
 cache_vettori = None  # (chiave, ids, matrice) per la ricerca; la chiave cambia quando il processo di analisi aggiunge foto
+cache_cestino = None
 
 
 def apri(cartella):
@@ -506,7 +510,52 @@ def vettori():
     return cache_vettori[1], cache_vettori[2]
 
 
+def foto_sfocata(percorso):
+    try:
+        import cv2
+        immagine = cv2.imread(percorso, cv2.IMREAD_GRAYSCALE)
+        if immagine is None:
+            return False
+        scala = min(1.0, 320 / max(immagine.shape))
+        if scala < 1.0:
+            immagine = cv2.resize(immagine, None, fx=scala, fy=scala, interpolation=cv2.INTER_AREA)
+        return cv2.Laplacian(immagine, cv2.CV_64F).var() < SOGLIA_SFOGLIA
+    except Exception:
+        return False
+
+
+def suggerimenti_cestino():
+    global cache_cestino
+    chiave = (db, db.execute("PRAGMA data_version").fetchone()[0], db.total_changes)
+    if cache_cestino is not None and cache_cestino[0] == chiave:
+        return cache_cestino[1]
+
+    viste = set()
+    suggerimenti = []
+    righe = db.execute("""SELECT id, scattata, categoria, size, larghezza, altezza FROM foto
+                         ORDER BY scattata DESC, id DESC""")
+    for riga in righe:
+        percorso = os.path.join(dati, "thumbs", f"{riga['id']}.jpg")
+        try:
+            with open(percorso, "rb") as file:
+                impronta = hashlib.sha256(file.read()).digest()
+        except OSError:
+            continue
+        confronto = (riga["size"], riga["larghezza"], riga["altezza"], impronta)
+        duplicato = confronto in viste
+        viste.add(confronto)
+        if not (duplicato or riga["categoria"] in CESTINO_CATEGORIE or foto_sfocata(percorso)):
+            continue
+        suggerimenti.append({"id": riga["id"], "data": riga["scattata"], "categoria": riga["categoria"]})
+    cache_cestino = (chiave, suggerimenti)
+    return suggerimenti
+
+
 def lista(req):
+    inizio, quante = int(req.get("offset") or 0), int(req.get("limit") or 120)
+    if req.get("categoria") == "cestino":
+        suggerimenti = suggerimenti_cestino()
+        return {"totale": len(suggerimenti), "foto": suggerimenti[inizio:inizio + quante]}
     q = (req.get("q") or "").strip()
     filtri, args = [], []
     if req.get("persone"):
@@ -538,12 +587,11 @@ def lista(req):
             # Taglio relativo: SigLIP dà coseni bassi in assoluto, conta lo stacco dal migliore.
             soglia = valutate[0][0] - float(os.environ.get("FOTO_STACCO", "0.06"))
             righe = [r for s, r in valutate if s >= soglia or s > 0.3][:400]
-    inizio, quante = int(req.get("offset") or 0), int(req.get("limit") or 120)
     return {"totale": len(righe), "foto": [{"id": r["id"], "data": r["scattata"], "categoria": r["categoria"]} for r in righe[inizio:inizio + quante]]}
 
 
 def dettaglio(req):
-    r = db.execute("SELECT id, remoto, scattata, larghezza, altezza, categoria, tag, testo FROM foto WHERE id=?", (int(req["id"]),)).fetchone()
+    r = db.execute("SELECT id, remoto, size, mtime, scattata, larghezza, altezza, categoria, tag, testo FROM foto WHERE id=?", (int(req["id"]),)).fetchone()
     if not r:
         raise ValueError("Foto non trovata.")
     volti = db.execute("SELECT v.id, v.persona, v.x, v.y, v.w, v.h, v.confermato, p.nome FROM volti v LEFT JOIN persone p ON p.id = v.persona WHERE v.foto=?", (r["id"],)).fetchall()

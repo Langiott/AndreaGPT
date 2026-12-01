@@ -14,8 +14,16 @@ export function collectionSearch(value: string) {
   return value.normalize("NFKD").replace(/\p{M}/gu, "").trim().toLocaleLowerCase("it-IT");
 }
 
+export const documentsCollectionTitle = "Documenti";
+export const isDocumentsCollection = ({ title }: Pick<Collection, "title">) => title.normalize("NFKC").trim().toLocaleLowerCase("it-IT") === "documenti";
+
+export function matchesCollectionText(value: string, query: string) {
+  const text = collectionSearch(value);
+  return collectionSearch(query).split(/\s+/).every(word => text.includes(word));
+}
+
 export function matchesCollectionItem(item: CollectionItem, collection: Collection | undefined, query: string, type: string, photos: CollectionPhoto[] = []) {
-  const text = collectionSearch([item.title, item.notes, ...item.types, collection?.title, collection?.description, ...photos.flatMap(photo => [photo.name, photo.description])].join(" "));
+  const text = [item.title, item.notes, ...item.types, collection?.title, collection?.description, ...photos.flatMap(photo => [photo.name, photo.description])].join(" ");
   return (!type || item.types.some(value => collectionSearch(value) === collectionSearch(type)))
-    && collectionSearch(query).split(/\s+/).every(word => text.includes(word));
+    && matchesCollectionText(text, query);
 }

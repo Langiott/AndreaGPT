@@ -18,6 +18,7 @@ import { beginWork } from "../background_work";
 const execFileAsync = promisify(execFile);
 const ESTENSIONI = ["jpg", "jpeg", "png", "heic", "webp"];
 const MIME: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+const originalArgs = (dispositivo: string, remoto: string) => ["-s", dispositivo, "exec-out", `cat '${remoto.replace(/'/g, "'\\''")}'`];
 
 export interface FotoOptions {
   dataDir: string;
@@ -253,6 +254,26 @@ export function createFoto(options: FotoOptions) {
     persone: () => indice("people"),
     copertina: (id: number, foto: number) => indice("cover", { id, foto }),
     dettaglio: (id: number) => indice("detail", { id }),
+    async perCollezione(id: number, limite: number) {
+      const { remoto, size, mtime } = await indice<FileRemoto>("detail", { id });
+      const name = path.basename(remoto);
+      const key = JSON.stringify([remoto, size, mtime]);
+      const ext = path.extname(name).slice(1).toLowerCase();
+      if (size > 0 && size <= limite && MIME[ext]) {
+        try {
+          const dispositivo = await seriale(false);
+          if (dispositivo) {
+            const args = originalArgs(dispositivo, remoto);
+            const bytes = await bridgeAdb(args, 20_000) ?? (await execFileAsync(adbBin, args, {
+              env: adbEnv, timeout: 20_000, maxBuffer: limite, windowsHide: true, encoding: "buffer",
+            })).stdout;
+            if (bytes.length === size) return { key, name, bytes, preview: false };
+          }
+        } catch { /* La miniatura indicizzata resta disponibile senza telefono. */ }
+      }
+      const bytes = await fs.readFile(path.join(options.dataDir, "thumbs", `${id}.jpg`));
+      return { key, name: `${name.replace(/\.[^.]+$/, "")}.jpg`, bytes, preview: true };
+    },
     rinomina: (id: number, nome: string) => indice("rename", { id, nome }),
     nascondi: (id: number, mostra = false) => indice("hide", { id, mostra }),
     unisci: (id: number, verso: number) => indice("merge", { id, in: verso }),
@@ -264,9 +285,10 @@ export function createFoto(options: FotoOptions) {
       const ext = path.extname(remoto).slice(1).toLowerCase();
       const dispositivo = MIME[ext] ? await seriale(false) : undefined;
       if (!dispositivo) { response.redirect(`/media/foto/thumbs/${id}.jpg`); return; }
-      const remote = await bridgeAdb(['-s', dispositivo, 'exec-out', `cat '${remoto.replace(/'/g, "'\\''")}'`], 120000);
+      const args = originalArgs(dispositivo, remoto);
+      const remote = await bridgeAdb(args, 120000);
       if (remote !== undefined) { response.setHeader('Content-Type', MIME[ext]); response.setHeader('Cache-Control', 'private, max-age=3600'); response.send(remote); return; }
-      const child = spawn(adbBin, ["-s", dispositivo, "exec-out", `cat '${remoto.replace(/'/g, "'\\''")}'`], { env: adbEnv, windowsHide: true });
+      const child = spawn(adbBin, args, { env: adbEnv, windowsHide: true });
       response.setHeader("Content-Type", MIME[ext]);
       response.setHeader("Cache-Control", "private, max-age=3600");
       child.stdout.pipe(response);

@@ -6,8 +6,8 @@ import { z } from "zod";
 import { entrySchema, planSchema, localDay, sensitive, type AttachmentInput, type Entry, type Intent, type Job, type Match, type OfficeActivity, type Price, type RecordItem, type Result, type Role, type Undo } from "./office_schema";
 import { isExtra, labels, sectionActions, type ExtraKind, type Kind, type Operation } from "./office_sections";
 import { collectionItemInput, createCollectionStore, photoMime } from "./office_collections";
-import { officeAttachmentLimit, type OfficeAttachment } from "./office_attachment_limits";
-import { collectionSearch, groupCollectionPhotos, matchesCollectionItem } from "./collection_search";
+import { officeAttachmentLimit, officeAttachmentLimitMb, type OfficeAttachment } from "./office_attachment_limits";
+import { collectionSearch, groupCollectionPhotos, isDocumentsCollection, matchesCollectionItem } from "./collection_search";
 import { cardGame, catalogTitleReply, catalogTypes, directOfficeIntent, editDistance, explicitCollectionCreation, mentionsClock, mentionsPhoto, officeTitle } from "./office_requests";
 import { OfficeError } from "./office_error";
 export { OfficeError } from "./office_error";
@@ -16,12 +16,21 @@ type StoredAttachment = OfficeAttachment & { mime?: string; bytes: Buffer };
 type CatalogImage = { name: string; mime: string; bytes: Buffer };
 type CatalogIntent = Extract<Intent, { action: "catalogItem" }>;
 
+function collectionView(collection?: { id: string; title: string }, itemId?: string, filter?: { query?: string; type?: string }) {
+  const params = new URLSearchParams({ office: collection && isDocumentsCollection(collection) ? "document" : "collections" });
+  if (collection) params.set("collection", collection.id);
+  if (itemId) params.set("item", itemId);
+  if (filter?.query) params.set("q", filter.query);
+  if (filter?.type) params.set("type", filter.type);
+  return `/?${params}`;
+}
+
 function prepareAttachments(files: AttachmentInput[]): StoredAttachment[] {
   let total = 0;
   return files.map(file => {
     const bytes = Buffer.from(file.data, "base64");
     total += bytes.length;
-    if (bytes.length === 0 || total > officeAttachmentLimit) throw new OfficeError("Gli allegati devono contenere dati e occupare al massimo 32 MB in totale.");
+    if (bytes.length === 0 || total > officeAttachmentLimit) throw new OfficeError(`Gli allegati devono contenere dati e occupare al massimo ${officeAttachmentLimitMb} MB in totale.`);
     const mime = photoMime(bytes);
     return { id: randomUUID(), name: file.name.replace(/[\\/\x00-\x1f\x7f]/g, "_"), size: bytes.length, image: Boolean(mime), mime, bytes };
   });
@@ -171,7 +180,7 @@ export function createOffice(file: string, timeZone: string, tools: Tools) {
     return {
       undo,
       message: `«${saved.item.title}» ${saved.existed ? "già presente" : "catalogato"} in «${saved.collection.title}» · ${defaults.type}.${count ? ` ${count === 1 ? "Foto associata." : `${count} foto associate.`}` : ""}`,
-      view: `/?office=collections&collection=${saved.collection.id}&item=${saved.item.id}`,
+      view: collectionView(saved.collection, saved.item.id),
     };
   }
 
@@ -300,14 +309,8 @@ export function createOffice(file: string, timeZone: string, tools: Tools) {
 
   function executeCollection(job: Job, intent: Extract<Intent, { action: "createCollection" | "renameCollection" | "removeCollection" | "addItem" | "editItem" | "removeItem" | "searchCollections" | "collectionStats" }>): Result {
     const collection = "collection" in intent && intent.collection ? collections.collectionByName(intent.collection) : undefined;
-    const link = (collectionId?: string, itemId?: string, filter?: { query?: string; type?: string }) => {
-      const params = new URLSearchParams({ office: "collections" });
-      if (collectionId) params.set("collection", collectionId);
-      if (itemId) params.set("item", itemId);
-      if (filter?.query) params.set("q", filter.query);
-      if (filter?.type) params.set("type", filter.type);
-      return `/?${params}`;
-    };
+    const link = (collectionId?: string, itemId?: string, filter?: { query?: string; type?: string }) =>
+      collectionView(collectionId ? collections.collectionById(collectionId) : undefined, itemId, filter);
     describe(job, "Operazione collezioni", "collections", "title" in intent ? intent.title : collection?.title);
     stage(job, "keeper", "Consulto le collezioni");
     if (intent.action === "createCollection") {
@@ -317,14 +320,15 @@ export function createOffice(file: string, timeZone: string, tools: Tools) {
     if (intent.action === "searchCollections" || intent.action === "collectionStats") {
       const archive = collections.archive();
       const photosByItem = groupCollectionPhotos(archive.photos);
-      const byId = new Map(archive.collections.map(record => [record.id, record]));
-      const candidates = archive.items.filter(item => !collection || item.collectionId === collection.id);
+      const listed = collection ? [collection] : archive.collections.filter(record => !isDocumentsCollection(record));
+      const byId = new Map(listed.map(record => [record.id, record]));
+      const candidates = archive.items.filter(item => byId.has(item.collectionId));
       if (intent.action === "collectionStats") {
         const photos = candidates.flatMap(item => photosByItem.get(item.id) ?? []);
-        return { message: `${collection?.title ?? "Collezioni"} · ${collection ? 1 : archive.collections.length} collezioni · ${candidates.length} elementi · ${new Set(candidates.flatMap(item => item.types.map(collectionSearch))).size} tipologie · ${photos.length} foto · ${photos.filter(photo => photo.important).length} importanti.`, view: link(collection?.id) };
+        return { message: `${collection?.title ?? "Collezioni"} · ${listed.length} collezioni · ${candidates.length} elementi · ${new Set(candidates.flatMap(item => item.types.map(collectionSearch))).size} tipologie · ${photos.length} foto · ${photos.filter(photo => photo.important).length} importanti.`, view: link(collection?.id) };
       }
       if (!collection && !intent.query && !intent.type) {
-        return { message: [`${archive.collections.length} collezioni`, ...archive.collections.slice(0, 12).map(record => record.title)].join("\n"), view: link() };
+        return { message: [`${listed.length} collezioni`, ...listed.slice(0, 12).map(record => record.title)].join("\n"), view: link() };
       }
       const found = candidates.filter(item => matchesCollectionItem(item, byId.get(item.collectionId), intent.query ?? "", intent.type ?? "", photosByItem.get(item.id)));
       return { message: [found.length === 1 ? "1 elemento trovato" : `${found.length} elementi trovati`, ...found.slice(0, 12).map(item => `${item.title} · ${byId.get(item.collectionId)?.title}${item.types.length ? ` · ${item.types.join(", ")}` : ""}`)].join("\n"), view: link(collection?.id, undefined, intent) };
@@ -633,7 +637,7 @@ export function createOffice(file: string, timeZone: string, tools: Tools) {
             const destination = collections.archive().collections.find(record => collectionSearch(record.title) === collectionSearch(target));
             if (!destination) throw new OfficeError(`Non trovo la collezione «${target}».`);
             const item = collections.saveItem(destination.id, collectionItemInput.parse({ title: summary.title.slice(0, 160), notes: `${summary.notes}\n\nFonte: ${summary.url}`.slice(0, 4000), types: ["Link"] }));
-            return { undo: [{ type: "item", id: item.id }], message: `Riassunto salvato in «${destination.title}» · ${item.title}\n\n${summary.notes}`, view: `/?office=collections&collection=${destination.id}&item=${item.id}` };
+            return { undo: [{ type: "item", id: item.id }], message: `Riassunto salvato in «${destination.title}» · ${item.title}\n\n${summary.notes}`, view: collectionView(destination, item.id) };
           }
           const entry = entrySchema.parse({ kind: "note", title: summary.title, notes: summary.notes, url: summary.url });
           const saved = await execute(job, { action: "add", entry });

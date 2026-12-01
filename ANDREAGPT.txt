@@ -19,10 +19,13 @@ git push -u origin stabile
 --------------------------------------------------------------------------------
 git add -A
 git status
-git commit -m "Aggiorna 12/10  AM V1"
+git commit -m "Aggiorna 26/11  AM"
 git push origin stabile
 --------------------------------------------------------------------------------
 git pull private stabile
+
+git status --short --branch
+git pull --ff-only
 --------------------------------------------------------------------------------
 PERMESSI AUDIO TELEFONO
 Il permesso per gestire audio da telefono ci serve una flag di Chrome:
@@ -43,9 +46,6 @@ Impostazioni → Sistema → Opzioni sviluppatore
 → Debug wireless(Accedi il Wifi) → Associa dispositivo con codice
 → Indirizzo IP e porta
 
-
-
-
 PC1:192.168.2.156:3000
 PC2:192.168.1.106:3000
 
@@ -56,6 +56,10 @@ Debug wireless · Associa  → 192.168.2.220:40495
 PC_Personale
 Debug wireless · IP+porta → 192.168.2.220:42723
 Debug wireless · Associa  → 192.168.2.220:40495
+--------------------------------------------------------------------------------
+AGGIORNA VERSIONE RECENTE
+
+Set-Location 'C:\Users\andre\Desktop\AndreaGPT' -ErrorAction Stop; npm.cmd run build; if ($LASTEXITCODE -ne 0) { throw 'Compilazione non riuscita.' }; docker build -f Dockerfile.app-update --build-arg RUNTIME_IMAGE=andreagpt-runtime:local -t andreagpt-andreagpt:latest .; if ($LASTEXITCODE -ne 0) { throw 'Build Docker non riuscita.' }; docker compose up -d --no-build --no-deps --pull never --wait --wait-timeout 120 andreagpt; if ($LASTEXITCODE -ne 0) { throw 'Avvio di AndreaGPT non riuscito.' }; Start-Process 'http://127.0.0.1:3001'
 --------------------------------------------------------------------------------
 NUOVE FUNZIONALITA':
 - VideoEditor testuale

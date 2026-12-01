@@ -1,14 +1,17 @@
 /**
  * Social: post Instagram salvati e con "mi piace" → didascalia + trascrizione Whisper dei video → riassunto Ollama.
- * La sessione è il cookie sessionid in .env (INSTAGRAM_SESSIONID): non passa mai dalle API né dai log; immagini in OUTPUT/Instagram/<codice>.
+ * La sessione è il cookie sessionid salvato in data/tools/social/config.json (ID_SESSION del pannello Social, con fallback a INSTAGRAM_SESSIONID in .env):
+ * il valore intero non passa mai dalle API né dai log; immagini in OUTPUT/Instagram/<codice>.
  */
 import { spawn, execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fetch as upstreamFetch } from "undici";
+import { z } from "zod";
 import { ollamaTransport } from "../config/config";
 import { beginWork } from "../background_work";
+import { instagramImportLimit, instagramPostLink } from "./instagram_import";
 
 const execFileAsync = promisify(execFile);
 
@@ -26,6 +29,8 @@ export interface SocialPost {
   summary?: string;
   addedAt: string;
   error?: string;
+  activityAt?: string;
+  fromExport?: true;
   /** Eliminato dall'elenco: resta solo per non riscaricarlo. */
   hidden?: boolean;
 }
@@ -36,6 +41,13 @@ interface Elencato { id: string; url: string; author: string; caption: string; t
 /** Passi di ogni post, in quest'ordine. */
 export const PASSI = ["media", "trascrizione", "riassunto", "salvataggio"] as const;
 type Passo = "lista" | typeof PASSI[number] | "";
+
+const importSelection = z.array(z.object({
+  url: z.string().max(512),
+  author: z.string().max(30).regex(/^[a-z\d_.]*$/i),
+  activityAt: z.string().datetime().optional(),
+  sources: z.array(z.enum(["saved", "liked"])).min(1).max(2),
+})).min(1).max(instagramImportLimit);
 
 export interface SocialOptions {
   dataDir: string;
@@ -66,21 +78,60 @@ export function createSocial(options: SocialOptions) {
   const limite = Number(process.env.SOCIAL_LIMITE) || 30;
   const file = path.join(options.dataDir, "post.json");
   let posts: SocialPost[] | undefined;
-  let scrittura = Promise.resolve();
+  let caricamento: Promise<SocialPost[]> | undefined;
+  let mutazioni = Promise.resolve();
   const stato = { running: false, passo: "" as Passo, corrente: "", fatti: 0, totale: 0, utente: "", ultimo: "", errori: [] as string[], authRequired: false };
 
   async function carica() {
     if (posts) return posts;
-    try { posts = JSON.parse(await fs.readFile(file, "utf8")) as SocialPost[]; } catch { posts = []; }
-    return posts;
+    return caricamento ??= fs.readFile(file, "utf8").then(data => {
+      const lista: unknown = JSON.parse(data);
+      if (!Array.isArray(lista)) throw new Error("Archivio Social non valido.");
+      return posts = lista as SocialPost[];
+    }).catch(error => {
+      caricamento = undefined;
+      if (error?.code === "ENOENT") return posts = [];
+      throw error;
+    });
   }
-  function salva() {
-    const dati = JSON.stringify(posts ?? [], null, 1);
-    scrittura = scrittura.then(async () => { await fs.mkdir(options.dataDir, { recursive: true }); await fs.writeFile(`${file}.tmp`, dati); await fs.rename(`${file}.tmp`, file); });
-    return scrittura;
+  async function salva(lista = posts ?? []) {
+    await fs.mkdir(options.dataDir, { recursive: true });
+    await fs.writeFile(`${file}.tmp`, JSON.stringify(lista, null, 1));
+    await fs.rename(`${file}.tmp`, file);
+  }
+  function aggiorna<T>(action: () => Promise<T>) {
+    const result = mutazioni.then(action);
+    mutazioni = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  // ID_SESSION: salvato nell'app in config.json; se il file non esiste si usa ancora .env per compatibilità.
+  const sessioneFile = () => path.join(options.dataDir, "config.json");
+  let sessioneMemoria: string | undefined;
+  let sessioneDaApp = false;
+  async function leggiSessione() {
+    if (sessioneMemoria !== undefined) return sessioneMemoria;
+    try {
+      const raw = JSON.parse(await fs.readFile(sessioneFile(), "utf8")) as { sessione?: unknown };
+      sessioneMemoria = typeof raw.sessione === "string" ? raw.sessione.trim() : "";
+      sessioneDaApp = true;
+    } catch {
+      sessioneMemoria = process.env.INSTAGRAM_SESSIONID?.trim() || "";
+      sessioneDaApp = false;
+    }
+    return sessioneMemoria;
   }
   // Letto a ogni sincronizzazione e passato allo script solo via stdin (mai negli argomenti, visibili in ps).
-  const cookie = () => process.env.INSTAGRAM_SESSIONID?.trim() || "";
+  const cookie = leggiSessione;
+  async function impostaSessione(valore: string) {
+    const pulita = valore.trim().slice(0, 8192);
+    const file = sessioneFile();
+    await fs.mkdir(options.dataDir, { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(temp, JSON.stringify({ sessione: pulita }, null, 2), { mode: 0o600 });
+    await fs.rename(temp, file);
+    sessioneMemoria = pulita;
+    sessioneDaApp = true;
+  }
 
   function scarica(request: Record<string, unknown>) {
     return new Promise<{ user?: string; posts?: Elencato[]; errors?: string[]; seen?: Record<string, Fonte[]>; error?: string; authRequired?: boolean }>((resolve, reject) => {
@@ -162,8 +213,8 @@ export function createSocial(options: SocialOptions) {
   async function esegui(fonti: Fonte[], max: number) {
     const lista = await carica();
     Object.assign(stato, { errori: [], fatti: 0, totale: 0, passo: "lista", corrente: "", authRequired: false });
-    const sessione = cookie();
-    if (!sessione) throw new Error("INSTAGRAM_SESSIONID mancante nel file .env.");
+    const sessione = await cookie();
+    if (!sessione) throw new Error("ID_SESSION mancante: inseriscilo in Social → ID_SESSION.");
     const both = fonti.length === 2;
     const result = await scarica({ cookie: sessione, sources: fonti, both, limit: max, known: lista.map(post => post.id) });
     if (result.error) throw new Error(result.error);
@@ -187,35 +238,87 @@ export function createSocial(options: SocialOptions) {
     if (stato.errori.length < (both ? 1 : fonti.length)) stato.ultimo = new Date().toISOString();
   }
 
+  function importa(input: unknown) {
+    const parsed = importSelection.safeParse(input);
+    if (!parsed.success) throw new Error("Selezione dei post Instagram non valida.");
+    const selezionati = new Map<string, { link: NonNullable<ReturnType<typeof instagramPostLink>>; item: z.infer<typeof importSelection>[number] }>();
+    for (const item of parsed.data) {
+      const link = instagramPostLink(item.url);
+      if (!link || selezionati.has(link.id)) throw new Error("La selezione contiene un post Instagram non valido o duplicato.");
+      selezionati.set(link.id, { link, item });
+    }
+    return aggiorna(async () => {
+      const lista = await carica();
+      const esistenti = new Map(lista.map(post => [post.id, post]));
+      const nuovi: SocialPost[] = [];
+      const aggiornati = new Map<string, SocialPost>();
+      const addedAt = new Date().toISOString();
+      for (const [id, { link, item }] of selezionati) {
+        const presente = esistenti.get(id);
+        if (presente?.hidden) continue;
+        if (presente) {
+          if (item.sources.some(source => !presente.sources.includes(source))) {
+            aggiornati.set(id, { ...presente, sources: [...new Set([...presente.sources, ...item.sources])] });
+          }
+        } else {
+          nuovi.push({ ...link, author: item.author, activityAt: item.activityAt, caption: "", sources: [...new Set(item.sources)], images: [], addedAt, fromExport: true });
+        }
+      }
+      if (nuovi.length || aggiornati.size) {
+        const prossimi = [...nuovi, ...lista.map(post => aggiornati.get(post.id) ?? post)];
+        await salva(prossimi);
+        posts = prossimi;
+      }
+      return { added: nuovi.length, updated: aggiornati.size, unchanged: selezionati.size - nuovi.length - aggiornati.size };
+    });
+  }
+
   return {
-    async elenco() { return { posts: (await carica()).filter(post => !post.hidden), stato: { ...stato, sessione: Boolean(cookie()), modello: await scegliModello(), limite } }; },
+    async elenco() {
+      const sessione = await cookie();
+      return { posts: (await carica()).filter(post => !post.hidden), stato: { ...stato, sessione: Boolean(sessione), sessioneFine: sessione.slice(-4), sessioneSorgente: sessioneDaApp ? "app" : sessione ? "env" : "", modello: await scegliModello(), limite, importAvailable: true } };
+    },
+    impostaSessione,
+    importa,
     sincronizza(scelta: { fonti?: unknown; limite?: unknown } = {}) {
       if (stato.running) return;
       const fonti = Array.isArray(scelta.fonti) ? scelta.fonti.filter((item): item is Fonte => item === "saved" || item === "liked") : [];
       const max = Math.min(Math.max(Math.floor(Number(scelta.limite)) || limite, 1), 500);
       stato.running = true;
       const finish = beginWork("Social", "Sincronizzazione Instagram");
-      void esegui(fonti.length ? fonti : ["saved", "liked"], max)
+      void aggiorna(() => esegui(fonti.length ? fonti : ["saved", "liked"], max))
         .catch(error => { stato.errori = [error instanceof Error ? error.message : String(error), ...stato.errori]; })
         .finally(() => {
           Object.assign(stato, { running: false, passo: "", corrente: "" });
           finish(stato.errori.length ? "error" : "done");
         });
     },
-    async rigenera(id: string) {
-      const post = (await carica()).find(item => item.id === id);
-      if (!post) throw new Error("Post non trovato.");
-      post.summary = await riassunto(post);
-      delete post.error;
-      await salva();
-      return post;
+    rigenera(id: string, contenuto?: { caption: string; transcript: string }) {
+      return aggiorna(async () => {
+        const lista = await carica();
+        const post = lista.find(item => item.id === id && !item.hidden);
+        if (!post) throw new Error("Post non trovato.");
+        if (contenuto && !post.fromExport) throw new Error("Il contenuto dei post già analizzati è conservato nell’archivio.");
+        const aggiornato = { ...post, ...contenuto };
+        if (post.fromExport && !aggiornato.caption?.trim() && !aggiornato.transcript?.trim()) {
+          throw new Error("Aggiungi una didascalia o una trascrizione per creare il riassunto.");
+        }
+        aggiornato.summary = await riassunto(aggiornato);
+        delete aggiornato.error;
+        const prossimi = lista.map(item => item === post ? aggiornato : item);
+        await salva(prossimi);
+        posts = prossimi;
+        return aggiornato;
+      });
     },
-    async elimina(id: string) {
-      const post = (await carica()).find(item => item.id === id);
-      if (!post) throw new Error("Post non trovato.");
-      Object.assign(post, { hidden: true, images: [], caption: "", transcript: undefined, summary: undefined });
-      await salva();
-      await fs.rm(path.join(options.mediaDir, id.replace(/[^\w-]/g, "")), { recursive: true, force: true });
+    elimina(id: string) {
+      return aggiorna(async () => {
+        const post = (await carica()).find(item => item.id === id);
+        if (!post) throw new Error("Post non trovato.");
+        Object.assign(post, { hidden: true, images: [], caption: "", transcript: undefined, summary: undefined });
+        await salva();
+        await fs.rm(path.join(options.mediaDir, id.replace(/[^\w-]/g, "")), { recursive: true, force: true });
+      });
     },
   };
 }

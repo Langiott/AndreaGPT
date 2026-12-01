@@ -5,11 +5,14 @@ Solo l'elenco: ogni post ha didascalia, autore, link e gli URL di immagini e vid
 scarica un post alla volta.
 Usa le API web di www.instagram.com, le stesse del browser da cui viene il cookie.
 """
+import gzip
 import json
 import sys
 import time
+import zlib
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API = "https://www.instagram.com/api/v1/"
@@ -17,15 +20,26 @@ FEEDS = {"saved": "feed/saved/posts/", "liked": "feed/liked/"}
 # Il feed dei mi piace risponde solo all'app mobile ("useragent mismatch" dal browser).
 APP_API = "https://i.instagram.com/api/v1/"
 APP_AGENT = "Instagram 361.0.0.35.82 (iPhone13,2; iOS 17_0; it_IT; it; scale=3.00; 1170x2532; 674117118)"
+WEB_APP_ID = "936619743392459"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
-    "X-IG-App-ID": "936619743392459",
+    "X-IG-App-ID": WEB_APP_ID,
     "X-Requested-With": "XMLHttpRequest",
     "Referer": "https://www.instagram.com/",
+    "Accept": "application/json",
+    "Accept-Encoding": "gzip, deflate",
+}
+# Il feed dei Salvati risponde con JSON alle richieste Fetch della pagina Instagram.
+SAVED_HEADERS = {
+    "X-IG-App-ID": WEB_APP_ID,
     "Accept": "*/*",
+    "Accept-Language": "*",
+    "Sec-Fetch-Mode": "cors",
+    "Accept-Encoding": "gzip, deflate",
 }
 MAX_IMAGES = 10
 MAX_VIDEOS = 3
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 # I post già letti si saltano e si scende nei più vecchi: oltre queste pagine per feed ci si ferma.
 MAX_PAGES = 25
 
@@ -54,38 +68,146 @@ class AuthenticationError(ValueError):
     pass
 
 
+class ResponseFormatError(ValueError):
+    pass
+
+
+class HtmlResponseError(ResponseFormatError):
+    pass
+
+
+def response_json(response):
+    status = response.status
+    encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+    try:
+        if encoding in ("gzip", "x-gzip"):
+            with gzip.GzipFile(fileobj=response) as decoded:
+                payload = decoded.read(MAX_RESPONSE_BYTES + 1)
+        elif encoding in ("", "identity", "deflate"):
+            payload = response.read(MAX_RESPONSE_BYTES + 1)
+            if encoding == "deflate" and len(payload) <= MAX_RESPONSE_BYTES:
+                try:
+                    decoder = zlib.decompressobj()
+                    payload = decoder.decompress(payload, MAX_RESPONSE_BYTES + 1)
+                except zlib.error:
+                    decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+                    payload = decoder.decompress(payload, MAX_RESPONSE_BYTES + 1)
+                if len(payload) <= MAX_RESPONSE_BYTES and not decoder.eof:
+                    raise EOFError
+        else:
+            raise ResponseFormatError(f"Instagram ha restituito una compressione non supportata (HTTP {status}).")
+    except (gzip.BadGzipFile, EOFError, zlib.error):
+        raise ResponseFormatError(f"Instagram ha restituito una risposta compressa incompleta o non valida (HTTP {status}).") from None
+
+    if len(payload) > MAX_RESPONSE_BYTES:
+        raise ResponseFormatError(f"La risposta di Instagram supera la dimensione prevista per una pagina del feed (HTTP {status}).")
+    payload = payload.removeprefix(b"\xef\xbb\xbf").lstrip().removeprefix(b"for (;;);")
+    try:
+        return json.loads(payload)
+    except (ValueError, RecursionError):
+        content_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if content_type in ("text/html", "application/xhtml+xml") or payload[:32].lower().startswith((b"<!doctype html", b"<html")):
+            raise HtmlResponseError(f"Instagram ha restituito una pagina web invece dei dati del feed (HTTP {status}).") from None
+        if not payload.strip():
+            raise ResponseFormatError(f"Instagram ha risposto senza inviare i dati del feed (HTTP {status}).") from None
+        raise ResponseFormatError(f"Instagram ha restituito dati che non sono JSON valido (HTTP {status}).") from None
+
+
+def authentication_error(message, status):
+    if message == "login_required":
+        return AuthenticationError(f"Instagram richiede l’accesso per la sincronizzazione (HTTP {status}).")
+    if message in ("challenge_required", "checkpoint_required"):
+        return AuthenticationError(f"Instagram richiede una verifica dell’account nel browser (HTTP {status}).")
+    return None
+
+
+def redirect_error(error):
+    status = error.code
+    location = error.headers.get("Location", "").strip()
+    if not location:
+        return ValueError(f"Instagram ha reindirizzato la sincronizzazione senza indicare la destinazione (HTTP {status}).")
+    try:
+        target = urlsplit(urljoin(error.url, location))
+    except ValueError:
+        return ValueError(f"Instagram ha restituito una destinazione di reindirizzamento non valida (HTTP {status}).")
+
+    host = target.hostname or ""
+    if target.scheme != "https" or (host != "instagram.com" and not host.endswith(".instagram.com")):
+        return ValueError(f"Instagram ha reindirizzato la sincronizzazione a una destinazione esterna (HTTP {status}).")
+
+    route = target.path.strip("/").lower().split("/")
+    if route[:2] == ["accounts", "login"]:
+        return authentication_error("login_required", status)
+    if route[0] in ("challenge", "checkpoint") or route[:2] in (["accounts", "challenge"], ["accounts", "checkpoint"]):
+        return authentication_error("challenge_required", status)
+    if route[0] == "consent" or route[:2] == ["privacy", "consent"]:
+        return AuthenticationError(f"Instagram richiede una conferma delle preferenze nel browser (HTTP {status}).")
+    if not route[0]:
+        destination = "alla pagina iniziale di Instagram"
+    elif route[0] == "accounts":
+        destination = "a una pagina dell’account Instagram"
+    elif route[0] == "api":
+        destination = "a un altro indirizzo dell’API Instagram"
+    else:
+        destination = "a una pagina Instagram fuori dal feed"
+    return ValueError(f"Instagram ha reindirizzato la sincronizzazione {destination} (HTTP {status}).")
+
+
+def request_error(error):
+    status = error.code
+    if status in (301, 302, 303, 307, 308):
+        return redirect_error(error)
+    if status == 429:
+        return ValueError("Instagram ha limitato le richieste (HTTP 429). Riprova più tardi.")
+    if status in (400, 401, 403):
+        try:
+            data = json.loads(error.read(16_384))
+        except (OSError, ValueError):
+            data = None
+        auth_error = authentication_error(data.get("message"), status) if isinstance(data, dict) else None
+        if auth_error:
+            return auth_error
+    if status == 401:
+        return authentication_error("login_required", status)
+    if status == 403:
+        return ValueError("Instagram ha negato l’accesso al feed da AndreaGPT (HTTP 403). La risposta non indica se ID_SESSION è scaduto.")
+    return ValueError(f"Richiesta Instagram non riuscita (HTTP {status}).")
+
+
 class Instagram:
     def __init__(self, cookies):
         self.opener = build_opener(NoRedirect())
-        self.headers = {**HEADERS, "Cookie": "; ".join(f"{name}={value}" for name, value in cookies.items())}
+        self.session_headers = {"Cookie": "; ".join(f"{name}={value}" for name, value in cookies.items())}
         if cookies.get("csrftoken"):
-            self.headers["X-CSRFToken"] = cookies["csrftoken"]
+            self.session_headers["X-CSRFToken"] = cookies["csrftoken"]
 
     def get(self, path, params=None, app=False):
-        headers = {**self.headers, "User-Agent": APP_AGENT} if app else self.headers
+        base_headers = SAVED_HEADERS if path == FEEDS["saved"] and not app else HEADERS
+        headers = {**base_headers, **self.session_headers}
+        if app:
+            headers["User-Agent"] = APP_AGENT
         url = (APP_API if app else API) + path
         if params:
             url += "?" + urlencode(params)
         try:
             with self.opener.open(Request(url, headers=headers), timeout=30) as response:
                 status = response.status
-                data = json.load(response)
+                data = response_json(response)
         except HTTPError as error:
-            error.close()
-            if error.code in (301, 302, 303, 307, 308, 401, 403):
-                raise AuthenticationError("Instagram chiede di accedere di nuovo. Verifica la sessione nel browser e aggiorna INSTAGRAM_SESSIONID.") from None
-            if error.code == 429:
-                raise ValueError("Instagram ha limitato le richieste. Riprova più tardi.") from None
-            raise ValueError(f"Richiesta Instagram non riuscita (HTTP {error.code}).") from None
-        except (URLError, TimeoutError):
+            with error:
+                raise request_error(error) from None
+        except (URLError, TimeoutError, IncompleteRead, ConnectionError):
             raise ValueError("Connessione a Instagram non disponibile.") from None
+        except ResponseFormatError:
+            raise
         except ValueError:
-            raise ValueError(f"Risposta non valida da Instagram (HTTP {status}).") from None
+            raise ValueError("Richiesta a Instagram non valida.") from None
         if not isinstance(data, dict):
             raise ValueError("Risposta Instagram con formato inatteso.")
         if data.get("status") != "ok":
-            if data.get("message") in ("login_required", "challenge_required", "checkpoint_required"):
-                raise AuthenticationError("Instagram richiede una verifica dell’account nel browser.")
+            auth_error = authentication_error(data.get("message"), status)
+            if auth_error:
+                raise auth_error
             raise ValueError(f"Instagram ha rifiutato l’accesso al feed (HTTP {status}).")
         return data
 
@@ -118,11 +240,12 @@ def fetch(request):
     session_id = unquote(cookies["sessionid"])
     cookies.setdefault("ds_user_id", session_id.split(":")[0])
     client = Instagram(cookies)
-    # Il nome serve solo all'intestazione: se Instagram non lo dà, la sessione la verifica il feed.
+    # La risposta del profilo aiuta a distinguere un problema del feed da un errore di accesso.
     try:
-        user = client.get("accounts/edit/web_form_data/").get("form_data", {}).get("username", "")
+        form_data = client.get("accounts/edit/web_form_data/").get("form_data")
     except ValueError:
-        user = ""
+        form_data = None
+    user = form_data.get("username", "") if isinstance(form_data, dict) else ""
 
     known = set(request.get("known") or [])
     limit = int(request.get("limit") or 30)
@@ -171,7 +294,12 @@ def fetch(request):
                 time.sleep(2)  # ritmo umano tra le pagine: evita il blocco temporaneo dell'account
         except Exception as error:
             authentication_required |= isinstance(error, AuthenticationError)
-            errors.append(f"{'Salvati' if source == 'saved' else 'Mi piace'}: {error}")
+            detail = str(error)
+            if isinstance(error, HtmlResponseError):
+                if user:
+                    detail = f"Instagram ha riconosciuto la sessione per il profilo. {detail}"
+                detail += " Usa «Importa da Instagram» con i file JSON esportati da Meta."
+            errors.append(f"{'Salvati' if source == 'saved' else 'Mi piace'}: {detail}")
     return {"user": user, "posts": posts, "errors": errors, "authRequired": authentication_required, "seen": {code: sorted(found) for code, found in seen.items()}}
 
 

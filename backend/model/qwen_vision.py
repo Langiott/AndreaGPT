@@ -34,15 +34,18 @@ class VisionRuntime:
 
     def analyze(self, request):
         source = Path(request["input"])
-        prepared, resized = resize_for_budget(source, int(request.get("max_pixels", 262144)))
+        requested_pixels = int(request.get("max_pixels", 262144))
+        prepared, resized = resize_for_budget(source, min(requested_pixels, 196608) if self.device == "cpu" else requested_pixels)
         try:
             messages = [{"role": "user", "content": [{"type": "image", "image": str(prepared.resolve())}, {"type": "text", "text": request["prompt"]}]}]
             text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
             image_inputs, video_inputs = self.process_vision_info(messages, image_patch_size=16)
             inputs = self.processor(text=[text], images=image_inputs, videos=video_inputs, padding=True, return_tensors="pt")
             inputs = {key: value.to(self.device) if hasattr(value, "to") else value for key, value in inputs.items()}
+            requested_tokens = max(32, min(int(request.get("max_tokens", 256)), 1024))
+            max_tokens = min(requested_tokens, 256) if self.device == "cpu" else requested_tokens
             with self.torch.inference_mode():
-                generated = self.model.generate(**inputs, max_new_tokens=max(32, min(int(request.get("max_tokens", 256)), 1024)), do_sample=False, repetition_penalty=1.15, no_repeat_ngram_size=4)
+                generated = self.model.generate(**inputs, max_new_tokens=max_tokens, do_sample=False, repetition_penalty=1.15, no_repeat_ngram_size=4)
             answer = self.processor.batch_decode(generated[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True, clean_up_tokenization_spaces=False)[0].strip()
             clean, seen = [], set()
             for line in answer.splitlines():

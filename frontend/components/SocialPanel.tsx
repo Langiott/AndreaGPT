@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ExternalLink, RefreshCw, Trash2, Wand2 } from "lucide-react";
+import { ExternalLink, Import, Pencil, RefreshCw, Save, Trash2, Undo2, Wand2 } from "lucide-react";
+import { instagramImportLimit, type InstagramImportPost, type InstagramSelection } from "../../backend/social/instagram_import";
+import { InstagramImportPanel, type InstagramImportResult } from "./InstagramImportPanel";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { userErrorMessage } from "../utils/errors";
 
 type Fonte = "saved" | "liked";
-interface Post { id: string; url: string; author: string; caption: string; takenAt?: string; sources: Fonte[]; images: string[]; transcript?: string; summary?: string; error?: string }
+interface Post { id: string; url: string; author: string; caption: string; takenAt?: string; activityAt?: string; fromExport?: true; sources: Fonte[]; images: string[]; transcript?: string; summary?: string; error?: string }
 type Passo = "lista" | "media" | "trascrizione" | "riassunto" | "salvataggio" | "";
-interface Stato { running: boolean; passo: Passo; corrente: string; fatti: number; totale: number; utente: string; ultimo: string; errori: string[]; sessione: boolean; authRequired: boolean; modello: string; limite: number }
-type Scelta = "liked" | "saved" | "entrambi";
+interface Stato { running: boolean; passo: Passo; corrente: string; fatti: number; totale: number; utente: string; ultimo: string; errori: string[]; sessione: boolean; sessioneFine: string; sessioneSorgente: "app" | "env" | ""; authRequired: boolean; modello: string; limite: number; importAvailable?: boolean }
+type Scelta = InstagramSelection;
 const SCELTE: Array<{ key: Scelta; label: string; fonti: Fonte[] }> = [{ key: "liked", label: "Mi piace", fonti: ["liked"] }, { key: "saved", label: "Salvati", fonti: ["saved"] }, { key: "entrambi", label: "Entrambi", fonti: ["saved", "liked"] }];
 const leggi = (key: string) => { try { return localStorage.getItem(key) || ""; } catch { return ""; } };
 const scrivi = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* storage non disponibile */ } };
@@ -28,7 +30,7 @@ async function api<T>(url: string, init?: { method?: string; body?: unknown }): 
 
 const data = (iso?: string) => iso ? new Date(iso).toLocaleDateString("it-IT", { day: "2-digit", month: "short", year: "2-digit" }) : "";
 // Titolo della riga: la frase "In breve" del riassunto, altrimenti l'inizio della didascalia.
-const titolo = (post: Post) => (post.summary?.match(/In breve:\**\s*(.+)/)?.[1] ?? post.caption.split("\n")[0] ?? "").replace(/\*+/g, "").slice(0, 140) || "Senza testo";
+const titolo = (post: Post) => (post.summary?.match(/In breve:\**\s*(.+)/)?.[1] ?? post.caption.split("\n")[0] ?? "").replace(/\*+/g, "").slice(0, 140) || (post.fromExport ? "Post Instagram" : "Senza testo");
 
 export function SocialPanel({ onStart }: { onStart: () => void }) {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -39,7 +41,10 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
   const [error, setError] = useState("");
   const [scelta, setScelta] = useState<Scelta>(() => (SCELTE.find(item => item.key === leggi("social.fonti"))?.key ?? "entrambi"));
   const [limite, setLimite] = useState(() => leggi("social.limite"));
+  const [sessioneDraft, setSessioneDraft] = useState<string>();
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [content, setContent] = useState<{ id: string; caption: string; transcript: string }>();
 
   const ricarica = useCallback(async () => {
     try { const result = await api<{ posts: Post[]; stato: Stato }>("/api/social"); setPosts(result.posts); setStato(result.stato); }
@@ -54,43 +59,73 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
     return () => window.clearInterval(timer);
   }, [stato?.running, ricarica]);
 
-  async function esegui(key: string, task: () => Promise<unknown>) {
+  async function esegui<T>(key: string, task: () => Promise<T>) {
     setBusy(key); setError("");
-    try { await task(); await ricarica(); }
+    try { const result = await task(); await ricarica(); return result; }
     catch (caught) { setError(userErrorMessage(caught, "Operazione non riuscita.")); }
     finally { setBusy(undefined); }
   }
 
-  const sincronizza = () => {
+  const avviaSincronizzazione = () => {
     onStart();
-    return esegui("sync", () => api("/api/social/sincronizza", { method: "POST", body: { fonti: SCELTE.find(item => item.key === scelta)?.fonti, limite: Number(limite) || undefined } }));
+    return api("/api/social/sincronizza", { method: "POST", body: { fonti: SCELTE.find(item => item.key === scelta)?.fonti, limite: Number(limite) || undefined } });
   };
+  const sincronizza = () => esegui("sync", avviaSincronizzazione);
   const scegli = (key: Scelta) => { setScelta(key); scrivi("social.fonti", key); };
   const cambiaLimite = (value: string) => { const pulito = value.replace(/\D/g, "").slice(0, 3); setLimite(pulito); scrivi("social.limite", pulito); };
-  const rigenera = (post: Post) => esegui(post.id, () => api(`/api/social/${post.id}/riassunto`, { method: "POST", body: {} }));
+  const salvaSessione = () => esegui("sessione", async () => {
+    const sessione = sessioneDraft?.trim() ?? "";
+    await api("/api/social/sessione", { method: "PUT", body: { sessione } });
+    setSessioneDraft(undefined);
+    if (sessione) await avviaSincronizzazione();
+  });
+  const importa = (posts: InstagramImportPost[]) => esegui("importa", () => api<InstagramImportResult>("/api/social/importa", { method: "POST", body: { posts } }));
+  const rigenera = (post: Post, input?: { caption: string; transcript: string }) => esegui(post.id, async () => {
+    await api(`/api/social/${post.id}/riassunto`, { method: "POST", body: input ?? {} });
+    if (input) setContent(undefined);
+  });
   const elimina = (post: Post) => esegui(post.id, () => api(`/api/social/${post.id}`, { method: "DELETE" }));
 
   const visibili = posts.filter(post => inTab(post, tab));
   const conteggio = (key: Tab) => posts.filter(post => inTab(post, key)).length;
-  const syncButton = <button type="button" className="social-sync" onClick={sincronizza} disabled={!!busy || !stato?.sessione || stato.running}>
-    <RefreshCw size={15} className={stato?.running ? "spin" : undefined} /> Sincronizza
-  </button>;
+  const importMax = Math.min(instagramImportLimit, Math.max(1, Math.floor(Number(limite) || stato?.limite || 30)));
+  const mostraSessione = sessioneDraft !== undefined || stato?.sessione === false;
+  const toolbar = <div className="social-toolbar">
+    <button type="button" className="social-sync" onClick={sincronizza} disabled={!!busy || mostraSessione || !stato?.sessione || stato.running}>
+      <RefreshCw size={15} className={stato?.running ? "spin" : undefined} /> Sincronizza
+    </button>
+    {stato?.importAvailable && <button type="button" className="social-sync" disabled={!!busy || stato.running} aria-expanded={importOpen} onClick={() => setImportOpen(current => !current)}><Import size={15} /> Importa da Instagram</button>}
+  </div>;
 
   return (
     <div className="social-panel">
-      {headerActions ? createPortal(syncButton, headerActions) : syncButton}
+      {headerActions ? createPortal(toolbar, headerActions) : toolbar}
       <div className="social-bar">
         <div className="cand-status">
-          <span className={stato?.sessione && !stato.authRequired ? "ok" : "ko"}>{stato?.authRequired ? "Accesso da rinnovare" : stato?.sessione ? stato.utente ? `@${stato.utente}` : "Sessione configurata" : "INSTAGRAM_SESSIONID mancante in .env"}</span>
-          <a className="social-instagram-link" href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer"
-            onClick={() => { if (stato?.sessione && !stato.authRequired && !stato.running && !busy) void sincronizza(); }}><ExternalLink size={13} /> Apri Instagram</a>
+          {stato && <span className={stato.sessione && !stato.authRequired ? "ok" : undefined}>{!stato.sessione ? "ID_SESSION non configurato" : stato.authRequired ? "Accesso da rinnovare" : stato.utente ? `@${stato.utente}` : "Sessione configurata"}</span>}
+          <a className="social-instagram-link" href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Apri Instagram</a>
           {stato?.ultimo && <span>Ultimo {new Date(stato.ultimo).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>}
         </div>
         <div className="cand-actions social-opzioni">
-          {SCELTE.map(item => <label key={item.key} className="social-check"><input type="checkbox" checked={scelta === item.key} disabled={stato?.running} onChange={() => scegli(item.key)} />{item.label}</label>)}
-          <label className="social-check">Max<input type="text" inputMode="numeric" className="social-max" value={limite} placeholder={String(stato?.limite ?? 30)} disabled={stato?.running} onChange={event => cambiaLimite(event.target.value)} /></label>
+          {SCELTE.map(item => <label key={item.key} className="social-check"><input type="radio" name="social-fonti" checked={scelta === item.key} disabled={!!busy || stato?.running} onChange={() => scegli(item.key)} />{item.label}</label>)}
+          <label className="social-check">Max<input type="text" inputMode="numeric" className="social-max" value={limite} placeholder={String(stato?.limite ?? 30)} disabled={!!busy || stato?.running} onChange={event => cambiaLimite(event.target.value)} /></label>
         </div>
       </div>
+      <div className="social-sessione">
+        <label className="social-sessione-label" htmlFor={mostraSessione ? "social-sessione-input" : undefined}>ID_SESSION</label>
+        {!mostraSessione ? <>
+          {stato?.sessione && <span className="social-key" title={`ID_SESSION ${stato.sessioneSorgente === "env" ? "da .env — salvalo nell'app" : "salvato nell'app"}`}><span aria-hidden="true">••••••••••••</span>{stato.sessioneFine}</span>}
+          {stato?.sessioneSorgente === "env" && <span className="social-sessione-note">da .env</span>}
+          <button type="button" disabled={!stato || !!busy || stato.running} onClick={() => setSessioneDraft("")} aria-label="Modifica ID_SESSION" title="Modifica ID_SESSION"><Pencil size={13} /></button>
+        </> : <form className="social-sessione-form" onSubmit={event => { event.preventDefault(); void salvaSessione(); }}>
+          <input id="social-sessione-input" type="password" autoComplete="off" spellCheck={false} value={sessioneDraft ?? ""} placeholder={stato?.sessione ? "Incolla il cookie sessionid (vuoto per rimuovere)" : "Incolla il valore di sessionid"} disabled={!!busy || stato?.running} onChange={event => setSessioneDraft(event.target.value)} />
+          <button type="submit" className="go" disabled={!!busy || stato?.running || (!stato?.sessione && !sessioneDraft?.trim())}>
+            <Save size={13} /> {sessioneDraft?.trim() || !stato?.sessione ? "Salva e sincronizza" : "Rimuovi ID_SESSION"}
+          </button>
+          {stato?.sessione && <button type="button" onClick={() => setSessioneDraft(undefined)} disabled={!!busy} aria-label="Annulla modifiche" title="Annulla"><Undo2 size={13} /></button>}
+        </form>}
+      </div>
+      {stato?.importAvailable && importOpen && <InstagramImportPanel selection={scelta} max={importMax} disabled={!!busy || stato.running} onImport={importa} />}
       {stato?.running && <Avanzamento stato={stato} />}
       {error && <p className="cand-error">{error}</p>}
       {stato?.errori.map(item => <p key={item} className="cand-error">{item}</p>)}
@@ -105,9 +140,9 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
             <div key={post.id} className={`cand-item${post.error ? " due" : ""}`}>
               <button type="button" className="cand-head" onClick={() => setAperto(open ? undefined : post.id)} aria-expanded={open}>
                 {post.images[0] ? <img className="social-thumb" src={post.images[0]} alt="" loading="lazy" /> : <span className="social-thumb" />}
-                <span className="cand-title"><strong>{titolo(post)}</strong><small>@{post.author} · {data(post.takenAt)}{post.transcript ? " · video" : ""}</small></span>
+                <span className="cand-title"><strong>{titolo(post)}</strong><small>{[post.author && `@${post.author}`, data(post.takenAt ?? post.activityAt), post.transcript && "video"].filter(Boolean).join(" · ")}</small></span>
                 {post.sources.map(source => <span key={source} className="cand-badge">{source === "saved" ? "salvato" : "♥"}</span>)}
-                {!post.summary && !post.error && <span className="cand-badge">…</span>}
+                {!post.summary && !post.error && <span className="cand-badge">{post.fromExport ? "Importato" : "…"}</span>}
               </button>
               {open && (
                 <div className="cand-body">
@@ -118,9 +153,18 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
                   </div>
                   <div className="cand-actions">
                     <a href={post.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> Instagram</a>
-                    <button type="button" disabled={!!busy} onClick={() => rigenera(post)}><Wand2 size={14} /> {busy === post.id ? "…" : "Rigenera"}</button>
+                    {(!post.fromExport || post.summary) && <button type="button" disabled={!!busy} onClick={() => rigenera(post)}><Wand2 size={14} /> {busy === post.id ? "…" : "Rigenera"}</button>}
+                    {post.fromExport && content?.id !== post.id && <button type="button" disabled={!!busy} onClick={() => setContent({ id: post.id, caption: post.caption, transcript: post.transcript ?? "" })}><Pencil size={14} /> {post.summary ? "Modifica contenuto" : "Aggiungi contenuto"}</button>}
                     <button type="button" disabled={!!busy} onClick={() => elimina(post)} aria-label="Elimina" title="Elimina"><Trash2 size={14} /></button>
                   </div>
+                  {content?.id === post.id && <form className="social-import-content" onSubmit={event => { event.preventDefault(); void rigenera(post, { caption: content.caption, transcript: content.transcript }); }}>
+                    <label>Didascalia<textarea rows={3} maxLength={4000} value={content.caption} disabled={!!busy} onChange={event => setContent({ ...content, caption: event.target.value })} /></label>
+                    <label>Trascrizione<textarea rows={4} maxLength={12000} value={content.transcript} disabled={!!busy} onChange={event => setContent({ ...content, transcript: event.target.value })} /></label>
+                    <div className="cand-actions">
+                      <button type="submit" disabled={!!busy || (!content.caption.trim() && !content.transcript.trim())}><Wand2 size={14} /> {busy === post.id ? "Riassumo…" : "Salva e riassumi"}</button>
+                      <button type="button" disabled={!!busy} onClick={() => setContent(undefined)}>Annulla</button>
+                    </div>
+                  </form>}
                   {post.caption && <details className="social-text"><summary>Didascalia</summary><p>{post.caption}</p></details>}
                   {post.transcript && <details className="social-text"><summary>Trascrizione</summary><p>{post.transcript}</p></details>}
                 </div>

@@ -205,6 +205,42 @@ test("mantiene le foto ordinate, aggiorna i preferiti e rimuove le foto degli el
   } finally { office.close(); }
 });
 
+test("separa una foto quando nome e categorie devono essere indipendenti", () => {
+  const office = createOffice(":memory:", "Europe/Rome", tools);
+  try {
+    const store = office.collections;
+    const collection = store.saveCollection({ title: "Carte", description: "" });
+    const shared = store.saveItem(collection.id, { title: "Senza nome", notes: "", types: ["Carta"] });
+    const png = Buffer.from("89504e470d0a1a0a", "hex");
+    const first = store.addPhoto(shared.id, { name: "frank.png", description: "" }, png);
+    const second = store.addPhoto(shared.id, { name: "luffy.png", description: "" }, png);
+    const result = store.savePhotoItem(first.id, collection.id, { title: "Frank", notes: "", types: ["Tipologia: P-001", "Prezzo Card Game: 15"] });
+    assert.equal(result.split, true);
+    const archive = store.archive();
+    assert.deepEqual(archive.items.map(item => item.title), ["Frank", "Senza nome"]);
+    assert.equal(archive.photos.find(photo => photo.id === first.id)?.itemId, result.item.id);
+    assert.equal(archive.photos.find(photo => photo.id === second.id)?.itemId, shared.id);
+  } finally { office.close(); }
+});
+
+test("associa le foto indicizzate a Documenti senza duplicarle quando il salvataggio viene ripetuto", () => {
+  const office = createOffice(":memory:", "Europe/Rome", tools);
+  try {
+    const store = office.collections;
+    const documents = store.saveCollection({ title: "Documenti", description: "Raccolta esistente" });
+    assert.deepEqual({ ...store.ensureDocuments() }, documents);
+    const bytes = Buffer.from("89504e470d0a1a0a", "hex");
+    const photo = { key: "originale-1", name: "Ricevuta.png", bytes };
+    assert.deepEqual(store.associateIndexedPhoto(documents.id, photo), { added: true });
+    assert.deepEqual(store.associateIndexedPhoto(documents.id, photo), { added: false });
+    assert.deepEqual(store.associateIndexedPhoto(documents.id, { ...photo, key: "originale-2" }), { added: true });
+    assert.throws(() => store.associateIndexedPhoto(documents.id, { ...photo, key: "non-valida", bytes: Buffer.from("testo") }), OfficeError);
+    assert.equal(store.documentItemCount(), 2);
+    assert.deepEqual(store.archive().items.map(item => item.title).sort(), ["Ricevuta", "Ricevuta (2)"]);
+    assert.deepEqual(Buffer.from(store.photoData(store.archive().photos[0].id)!.bytes), bytes);
+  } finally { office.close(); }
+});
+
 test("archivia i file del chatbot senza testo e conserva originali e anteprime al riavvio", async () => {
   const directory = mkdtempSync(path.join(tmpdir(), "andreagpt-chat-files-"));
   const file = path.join(directory, "office.sqlite");

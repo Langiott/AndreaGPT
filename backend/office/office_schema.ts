@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { extraKinds, kinds, operations } from "./office_sections";
 import { collectionIntents } from "./office_collections";
-import { officeAttachmentCount, officeAttachmentLimit, type OfficeAttachment } from "./office_attachment_limits";
+import { officeAttachmentBase64Limit, officeAttachmentCount, type OfficeAttachment } from "./office_attachment_limits";
 import { catalogCategories } from "./office_requests";
 export { labels } from "./office_sections";
 
@@ -52,7 +52,12 @@ export const catalogPhotoSchema = z.object({ category: z.enum(catalogCategories)
 export const priceSchema = z.object({ amount, currency, url: webUrl });
 const attachmentInput = z.object({
   name: z.string().trim().min(1).max(240),
-  data: z.base64().min(4).max(4 * Math.ceil(officeAttachmentLimit / 3)),
+  data: z.string().min(4).max(officeAttachmentBase64Limit).refine(data => {
+    if (data.length % 4 !== 0) return false;
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    const firstNonAlphabet = data.search(/[^A-Za-z0-9+/]/);
+    return firstNonAlphabet === -1 || firstNonAlphabet === data.length - padding;
+  }, "Allegato Base64 non valido."),
 });
 export type AttachmentInput = z.infer<typeof attachmentInput>;
 export const requestSchema = z.object({

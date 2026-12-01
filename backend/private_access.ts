@@ -1,10 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import express from "express";
 
 const cookieName = "andreagpt_access";
 const sessionAge = 24 * 60 * 60_000;
 const loginPath = "/accesso";
+const loginLogoPath = "/andreagpt-app-192.png";
+const loginLogoFile = fileURLToPath(new URL(`../${process.env.NODE_ENV === "production" ? "dist" : "public"}${loginLogoPath}`, import.meta.url));
 
 export function accessDigest(value: string) {
   return createHash("sha256").update(value, "utf8").digest();
@@ -36,6 +39,7 @@ export function privateAccess(file: string, settings: {
   const internalHealth = (request: express.Request) => request.method === "GET" && request.path === "/api/health"
     && localHost(request) && /^(?:::ffff:)?127\.0\.0\.1$|^::1$/.test(request.socket.remoteAddress ?? "");
 
+  router.get(loginLogoPath, (_request, response) => response.sendFile(loginLogoFile));
   router.use((request, response, next) => {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Referrer-Policy", "same-origin");
@@ -51,19 +55,22 @@ export function privateAccess(file: string, settings: {
   });
 
   function showLogin(response: express.Response, status = 200, message = "") {
-    response.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    response.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.status(status).type("html").send(`<!doctype html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#fff8e7">
 <title>Accedi ad AndreaGPT</title><style>
-body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#080a08;color:#f8ede3;font:16px/1.5 system-ui,sans-serif}
-main{box-sizing:border-box;width:min(100%,420px);padding:24px}h1{font-size:1.5rem}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#fff8e7;color:#17140f;color-scheme:light;font:16px/1.5 system-ui,sans-serif}
+main{box-sizing:border-box;width:min(100%,420px);padding:24px}
+header{text-align:center;margin-bottom:18px}header img{display:block;margin:0 auto 12px;border-radius:25%}h1{margin:0;font-size:1.5rem}
 form{display:grid;gap:12px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit;border-radius:9px}
-input{border:1px solid #877968;background:#191b17;color:inherit}button{border:0;background:#f5d6af;color:#241609;cursor:pointer}
-p{color:#ffd4b8}</style></head><body><main><h1>Accedi ad AndreaGPT</h1>
+input{border:1px solid #877968;background:#fffdf7;color:inherit}button{border:1px solid #17140f;background:#17140f;color:#fff8e7;cursor:pointer;font-weight:700;font-size:1.05rem;padding:15px 12px;box-shadow:0 4px 14px #17140f3d}
+button:hover{background:#2b251c}button:active{transform:translateY(1px);box-shadow:0 2px 8px #17140f3d}button:focus-visible{outline:3px solid #17140f;outline-offset:2px}
+p{color:#8c3024}</style></head><body><main>
+<header><img src="${loginLogoPath}" width="72" height="72" alt=""><h1>Accedi ad AndreaGPT</h1></header>
 ${message ? `<p role="alert">${message}</p>` : ""}
-<form action="/accesso" method="post"><label for="code">Codice di accesso</label>
-<input id="code" name="code" type="password" autocomplete="current-password" autocapitalize="none" required maxlength="100">
+<form action="/accesso" method="post">
+<input id="code" name="code" type="password" aria-label="Codice" autocomplete="current-password" autocapitalize="none" required maxlength="100">
 <button type="submit">Accedi</button></form></main></body></html>`);
   }
 

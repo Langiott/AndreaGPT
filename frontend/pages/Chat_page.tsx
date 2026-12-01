@@ -21,6 +21,7 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileOutput,
   Info,
@@ -89,6 +90,7 @@ const BrainGraph = lazy(() => import("../components/BrainGraph").then(module => 
 const EmbeddingSpace = lazy(() => import("../components/EmbeddingSpace").then(module => ({ default: module.EmbeddingSpace })));
 const FotoPanel = lazy(() => import("../components/FotoPanel").then(module => ({ default: module.FotoPanel })));
 const PersonalBoard = lazy(() => import("../components/PersonalBoard").then(module => ({ default: module.PersonalBoard })));
+const ModelsPage = lazy(() => import("../components/ModelsPage").then(module => ({ default: module.ModelsPage })));
 const SystemPanel = lazy(() => import("../components/SystemPanel").then(module => ({ default: module.SystemPanel })));
 const SocialPanel = lazy(() => import("../components/SocialPanel").then(module => ({ default: module.SocialPanel })));
 const WebSearchPanel = lazy(() => import("../components/WebSearchPanel").then(module => ({ default: module.WebSearchPanel })));
@@ -187,7 +189,7 @@ function ToolWelcomeCard({ className, model, text, status, actions, children, ed
   </div>;
 }
 
-const initialSettings: ChatSettings = { temperature: 0.3, maxTokens: 2048, ollamaMaxTokens: 512 };
+const initialSettings: ChatSettings = { temperature: 0.3, maxTokens: 2048, ollamaMaxTokens: 512, visionMaxTokens: 256 };
 /** Impostazioni di generazione salvate nel browser: restano dopo la chiusura dell'app. */
 function loadSettings(): ChatSettings {
   try {
@@ -196,7 +198,7 @@ function loadSettings(): ChatSettings {
       temperature: Number.isFinite(saved.temperature) ? Math.max(0, Math.min(2, saved.temperature)) : initialSettings.temperature,
       maxTokens: Number.isFinite(saved.maxTokens) ? Math.max(1, Math.min(8192, saved.maxTokens)) : initialSettings.maxTokens,
       ollamaMaxTokens: Number.isFinite(saved.ollamaMaxTokens) ? saved.ollamaMaxTokens : initialSettings.ollamaMaxTokens,
-      visionMaxTokens: [256, 512, 1024].includes(saved.visionMaxTokens) ? saved.visionMaxTokens : 1024,
+      visionMaxTokens: [256, 512, 1024].includes(saved.visionMaxTokens) ? saved.visionMaxTokens : initialSettings.visionMaxTokens,
     };
   } catch { return initialSettings; }
 }
@@ -390,6 +392,8 @@ export default function App() {
   const [mentionQuery, setMentionQuery] = useState("");
   const [brainOpen, setBrainOpen] = useState(false);
   const [systemOpen, setSystemOpen] = useState(false);
+  const [modelsPageOpen, setModelsPageOpen] = useState(false);
+  const [modelsPageSelectedId, setModelsPageSelectedId] = useState<string | null>(null);
   const [socialOpen, setSocialOpen] = useState(false);
   const [candidatureOpen, setCandidatureOpen] = useState(false);
   const [fotoOpen, setFotoOpen] = useState(false);
@@ -398,6 +402,7 @@ export default function App() {
     const office = new URLSearchParams(location.search).get("office");
     return office === "chat" ? "chat" : office !== null ? "report" : null;
   });
+  const [personalBoardLocation, setPersonalBoardLocation] = useState(0);
   // I link "Apri nella Mainboard" delle risposte aprono la Mainboard sul punto giusto senza ricaricare la pagina.
   useEffect(() => {
     const open = (event: MouseEvent) => {
@@ -407,8 +412,8 @@ export default function App() {
       event.preventDefault();
       history.pushState(history.state, "", href);
       const office = new URL(href, location.href).searchParams.get("office");
-      setPersonalBoardView(null);
-      window.setTimeout(() => setPersonalBoardView(office === "chat" ? "chat" : "report"), 0);
+      setPersonalBoardView(office === "chat" ? "chat" : "report");
+      setPersonalBoardLocation(value => value + 1);
     };
     document.addEventListener("click", open);
     return () => document.removeEventListener("click", open);
@@ -425,6 +430,14 @@ export default function App() {
   const [notificationPermission, setNotificationPermission] = useState(() => "Notification" in window ? Notification.permission : "unsupported");
   const [noticeHistory, setNoticeHistory] = useState<(WorkCompletion & { at: number })[]>(() => { try { return JSON.parse(localStorage.getItem("work-notice-history") || "[]"); } catch { return []; } });
   const [noticeHistoryOpen, setNoticeHistoryOpen] = useState(false);
+  const [windowOverlay, setWindowOverlay] = useState(() => window.matchMedia("(display-mode: window-controls-overlay)").matches);
+  useEffect(() => {
+    const displayMode = window.matchMedia("(display-mode: window-controls-overlay)");
+    const syncDisplayMode = () => setWindowOverlay(displayMode.matches);
+    displayMode.addEventListener("change", syncDisplayMode);
+    syncDisplayMode();
+    return () => displayMode.removeEventListener("change", syncDisplayMode);
+  }, []);
   const [noticeUnread, setNoticeUnread] = useState(0);
   useEffect(() => { try { localStorage.setItem("work-notice-history", JSON.stringify(noticeHistory)); } catch { /* storage non disponibile */ } }, [noticeHistory]);
   const workingSections = useBackgroundWork(work => {
@@ -439,6 +452,15 @@ export default function App() {
   const [webAvailable, setWebAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== "undefined" ? window.innerWidth > 850 : true);
+  const [mobileWidget, setMobileWidget] = useState<{ mode: "left" | "right" | "free"; x: number; y: number }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("andreagpt-mobile-widget") || "{}");
+      const mode = saved.mode === "free" ? "free" : saved.mode === "left" || saved.side === "left" ? "left" : "right";
+      return { mode, x: Math.max(0.1, Math.min(0.9, Number(saved.x) || 0.5)), y: Math.max(0.16, Math.min(0.84, Number(saved.y) || 0.72)) };
+    } catch { return { mode: "right", x: 0.5, y: 0.72 }; }
+  });
+  const mobileWidgetDrag = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const mobileWidgetMoved = useRef(false);
   const sidebarBeforeOverlayRef = useRef<boolean | null>(null);
   const [installPrompt, setInstallPrompt] = useState<AppInstallPrompt | null>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -1399,7 +1421,11 @@ export default function App() {
 
   useEffect(() => {
     localStorage.setItem("andreagpt-theme", theme);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "cosmic" ? "#FFF8E7" : theme === "tropico" ? "#0A1426" : "#080A08");
+  }, [theme]);
+
+  useEffect(() => {
+    const themeColor = theme === "cosmic" ? "#FFF8E7" : theme === "tropico" ? "#12213B" : "#0D100D";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor);
   }, [theme]);
 
   useEffect(() => {
@@ -1521,6 +1547,114 @@ export default function App() {
   function openHome() {
     newChat();
     if (matchMedia("(max-width: 850px)").matches) setSidebarOpen(false);
+  }
+
+  function closePersonalBoard() {
+    const url = new URL(location.href);
+    for (const key of ["office", "entry", "collection", "item", "q", "type"]) url.searchParams.delete(key);
+    history.replaceState(history.state, "", url);
+    setPersonalBoardView(null);
+  }
+
+  function mobileWidgetBack() {
+    if (sidebarOpen) { setSidebarOpen(false); return; }
+    if (personalBoardView) { closePersonalBoard(); return; }
+    if (webSearchOpen) { setWebSearchOpen(false); return; }
+    if (fotoOpen) { setFotoOpen(false); return; }
+    if (socialOpen) { setSocialOpen(false); return; }
+    if (candidatureOpen) { setCandidatureOpen(false); return; }
+    if (codeOpen) { setCodeOpen(false); return; }
+    if (brainGraphOpen) { setBrainGraphOpen(false); return; }
+    if (embeddingOpen) { setEmbeddingOpen(false); return; }
+    if (brainOpen) { setBrainOpen(false); return; }
+    if (systemOpen) { setSystemOpen(false); return; }
+    if (settingsOpen) { setSettingsOpen(false); return; }
+    if (instructionsOpen) { setInstructionsOpen(false); return; }
+    if (outputOpen) { setOutputOpen(false); setOutputFolder(null); return; }
+    if (specialMode !== "normal" || messages.length) { openHome(); return; }
+    if (history.length > 1) history.back();
+  }
+
+  function openMobileChatbot() {
+    setSidebarOpen(false);
+    const url = new URL(location.href);
+    for (const key of ["entry", "collection", "item", "q", "type"]) url.searchParams.delete(key);
+    url.searchParams.set("office", "chat");
+    history.replaceState(history.state, "", url);
+    setPersonalBoardView("chat");
+    setPersonalBoardLocation(value => value + 1);
+  }
+
+  function openMobileConversation() {
+    if (personalBoardView) closePersonalBoard();
+    setSidebarOpen(false);
+    setSystemOpen(false);
+    setBrainOpen(false);
+    setBrainGraphOpen(false);
+    setEmbeddingOpen(false);
+    setBrainInfoOpen(false);
+    setDetailsOpen(false);
+    setInstructionsOpen(false);
+    setInstructionsInfoOpen(false);
+    setSettingsOpen(false);
+    setOutputOpen(false);
+    setOutputFolder(null);
+    setOutputDelete(null);
+    setCompactOpen(null);
+    setResearchOpen(false);
+    setResearchFullscreen(undefined);
+    setRenameDialog(null);
+    setCiteOpen(null);
+    setOcrDocumentId("");
+    setYoloLiveOpen(false);
+    setWebSearchOpen(false);
+    setFotoOpen(false);
+    setSocialOpen(false);
+    setCandidatureOpen(false);
+    setCodeOpen(false);
+    setNoticeHistoryOpen(false);
+    setComposerToolsOpen(false);
+    newChat();
+  }
+
+  function openMobileSidebar() {
+    if (personalBoardView) closePersonalBoard();
+    setSidebarOpen(true);
+  }
+
+  function startMobileWidgetDrag(event: React.PointerEvent<HTMLElement>) {
+    if (!event.isPrimary) return;
+    mobileWidgetDrag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    mobileWidgetMoved.current = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function moveMobileWidget(event: React.PointerEvent<HTMLElement>) {
+    const drag = mobileWidgetDrag.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 5) mobileWidgetMoved.current = true;
+    if (!mobileWidgetMoved.current) return;
+    const edge = Math.min(72, window.innerWidth * 0.18);
+    const mode = event.clientX <= edge ? "left" : event.clientX >= window.innerWidth - edge ? "right" : "free";
+    setMobileWidget({ mode, x: Math.max(0.1, Math.min(0.9, event.clientX / window.innerWidth)), y: Math.max(0.16, Math.min(0.84, event.clientY / window.innerHeight)) });
+  }
+
+  function finishMobileWidgetDrag(event: React.PointerEvent<HTMLElement>) {
+    if (mobileWidgetDrag.current?.pointerId !== event.pointerId) return;
+    mobileWidgetDrag.current = null;
+    const edge = Math.min(72, window.innerWidth * 0.18);
+    const finalPosition = mobileWidgetMoved.current ? {
+      mode: event.clientX <= edge ? "left" as const : event.clientX >= window.innerWidth - edge ? "right" as const : "free" as const,
+      x: Math.max(0.1, Math.min(0.9, event.clientX / window.innerWidth)),
+      y: Math.max(0.16, Math.min(0.84, event.clientY / window.innerHeight)),
+    } : mobileWidget;
+    setMobileWidget(finalPosition);
+    try { localStorage.setItem("andreagpt-mobile-widget", JSON.stringify(finalPosition)); } catch { /* posizione solo locale */ }
+    window.setTimeout(() => { mobileWidgetMoved.current = false; }, 0);
+  }
+
+  function runMobileWidgetAction(action: () => void) {
+    if (!mobileWidgetMoved.current) action();
   }
 
   function refreshChatPage() {
@@ -2165,7 +2299,7 @@ export default function App() {
           setActiveOperation({ label: `Analyze ${index + 1}/${pending.length}`, detail: `Caricamento e analisi di ${attachment.name}. Il processo è attivo; puoi interromperlo con Stop.`, startedAt: Date.now(), inline: true });
         }
         updateTargetMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: results.join("\n\n"), pending: { title: "Sto analizzando il file", detail: pending.length > 1 ? `Immagine ${index + 1} di ${pending.length}` : "Qwen3-VL locale", startedAt: Date.now(), image: attachment.dataUrl } } : message));
-        const response = await fetch("/api/analyze-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: attachment.name, type: attachment.type, prompt: question, data: attachment.dataUrl, maxTokens: settings.visionMaxTokens ?? 1024 }), signal: controller.signal });
+        const response = await fetch("/api/analyze-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: attachment.name, type: attachment.type, prompt: question, data: attachment.dataUrl, maxTokens: settings.visionMaxTokens ?? 256 }), signal: controller.signal });
         const result = await readJsonResponse<{ text?: string; output?: string; error?: string; resized?: { width: number; height: number }; model?: string; device?: string }>(response);
         if (!response.ok) throw new Error(result.error || `Analisi non riuscita per ${attachment.name}.`);
         const prefix = pending.length > 1 ? `${attachment.name} · ` : "";
@@ -2293,16 +2427,70 @@ export default function App() {
                 <Suspense fallback={<div className="thinking">Caricamento convertitore…</div>}><ConvertPanel onResult={handleConvertedResult} /></Suspense>
               </ToolWelcomeCard>}
               {specialMode === "image" && <ToolWelcomeCard className="image-welcome" model={imageModel === "viggle" ? "Viggle Turbo" : "Qwen-Image 2.1"} text={{ ...cardTexts.image, subtitle: "" }} editSubtitle={false} {...cardEditProps("image")}
-                status={<div className="image-status-row"><div className={`image-service-status ${imageService.status}`}><span className="status-dot" />{imageService.message}</div><div className="image-preset-row"><span>{imageSettings.width}×{imageSettings.height}</span><span>{imageModel === "viggle" ? 6 : imageSettings.steps} step</span><span>Seed {imageSettings.seed}</span></div></div>}
+                status={<div className="image-status-row">
+                  <div className={`image-service-status ${imageService.status}`}><span className="status-dot" />{imageService.message}</div>
+                  <div className="image-preset-row">
+                    <span>{imageSettings.width}×{imageSettings.height}</span>
+                    <span>{imageModel === "viggle" ? 6 : imageSettings.steps} step</span>
+                    <span>Seed {imageSettings.seed}</span>
+                    <a className="image-comfy-link" href={comfyBrowserUrl()} target="_blank" rel="noreferrer">
+                      Apri ComfyUI <ExternalLink size={13} aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>}
                 actions={<div className="image-model-row" role="radiogroup" aria-label="Modello di generazione"><button type="button" role="radio" aria-checked={imageModel === "qwen"} className={imageModel === "qwen" ? "active" : ""} onClick={() => setImageModel("qwen")} title="Qwen-Image 2.1: qualità massima, ~25 passi"><strong>Qwen-Image 2.1</strong><small>Qualità · {imageSettings.steps} passi</small></button><button type="button" role="radio" aria-checked={imageModel === "viggle"} className={imageModel === "viggle" ? "active" : ""} onClick={() => setImageModel("viggle")} title="Viggle Turbo v0.2.1: distillato a 6 passi, circa 6 volte più veloce"><strong>Viggle Turbo</strong><small>Veloce · 6 passi fissi</small></button></div>} />}
               {specialMode === "normal" && audioWelcomeMode === "none" && <><button type="button" className="welcome-edit-button" onClick={() => startCardEdit("home")} title="Modifica testo di benvenuto" aria-label="Modifica testo di benvenuto"><Pencil size={15} /></button><span className="welcome-kicker">ANDREAGPT</span>{editingCard === "home" ? <WelcomeEditForm {...cardEditProps("home")} /> : <><WelcomeCardLines text={cardTexts.home} /><img className="welcome-cetriolo" src="/mascotte-welcome.png" alt="Mascotte AndreaGPT" /></>}</>}
              </div>
   );
 
   const refreshDisabled = loading || researchLoading || compactingChat || recording || transcribing || Boolean(activeOperation);
+  const menuButton = <button type="button" className="icon-button menu-button" onClick={() => setSidebarOpen(open => !open)} aria-label={sidebarOpen ? "Chiudi menu" : "Apri menu"} aria-expanded={sidebarOpen} aria-controls="workspace-sidebar"><Menu size={21} /></button>;
+  const toolBackButton = (specialMode !== "normal" || audioWelcomeMode !== "none") && (
+    <button type="button" className="modal-back" aria-label="Indietro" title="Indietro" onClick={openHome}><ChevronLeft size={19} /></button>
+  );
+  const modelTitle = (
+    <div className="model-title">
+      <span className={`status-dot title-dot ${loading || researchLoading || compactingChat ? "busy" : "idle"}`} aria-label={loading || researchLoading || compactingChat ? "In lavorazione" : "Pronto"} />
+      {specialMode === "ocr"
+        ? <div><strong>OCR locale</strong></div>
+        : specialMode === "yolo"
+          ? <div><strong>Analisi immagine Yolo</strong></div>
+          : specialMode === "analyze"
+            ? <div><strong>Analyze</strong></div>
+            : specialMode === "agent"
+              ? <div><strong>Agente{agentConfig?.model ? ` · ${agentConfig.model}` : ""}</strong></div>
+              : imageConversation
+                ? <div><strong>Qwen Image 2.1</strong></div>
+                : <div><strong>{selectedModel?.name ?? "Caricamento modelli"}</strong></div>}
+    </div>
+  );
+  const topbarActions = (
+    <div className="topbar-actions">
+      <button type="button" className="icon-button topbar-quick-refresh topbar-bell" onClick={() => { setNoticeHistoryOpen(open => !open); setNoticeUnread(0); }} aria-label="Storico notifiche" aria-expanded={noticeHistoryOpen} title="Notifiche"><Bell size={17} />{noticeUnread > 0 && <span className="topbar-bell-dot">{noticeUnread}</span>}</button>
+      {noticeHistoryOpen && <div className="notice-history" role="dialog" aria-label="Storico notifiche">
+        <div className="notice-history-head"><strong>Notifiche</strong>{noticeHistory.length > 0 && <button type="button" onClick={() => setNoticeHistory([])} aria-label="Svuota storico"><Trash2 size={15} /></button>}</div>
+        {noticeHistory.length ? noticeHistory.map(work => <button type="button" key={work.id} className="notice-history-item" onClick={() => { setNoticeHistoryOpen(false); openWorkSection(work.section); }}><strong>{work.label}</strong><small>{workOutcome(work)} · {new Date(work.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</small></button>) : <p>Nessuna notifica</p>}
+      </div>}
+      <button type="button" className="icon-button topbar-quick-refresh" onClick={refreshChatPage} disabled={refreshDisabled} aria-label="Aggiorna pagina" title="Aggiorna"><RefreshCw size={17} /></button>
+    </div>
+  );
 
   return (
     <div className="app-shell" data-theme={theme === "tropico" ? "normal" : theme} data-palette={theme} style={{ "--chat-font": fonts[appearance.preferences.font], "--chat-font-size": `${appearance.preferences.size}px` } as React.CSSProperties}>
+      <nav className={`mobile-edge-widget ${mobileWidget.mode}`} style={mobileWidget.mode === "free"
+        ? { top: `${mobileWidget.y * 100}%`, left: `${mobileWidget.x * 100}%` }
+        : { top: `${mobileWidget.y * 100}%` }} aria-label="Navigazione rapida mobile"
+        onPointerDown={startMobileWidgetDrag} onPointerMove={moveMobileWidget} onPointerUp={finishMobileWidgetDrag} onPointerCancel={finishMobileWidgetDrag}>
+        {mobileWidget.mode === "free"
+          ? <button type="button" className="mobile-widget-avatar" aria-label="Apri Chatbot" title="AndreaGPT" onClick={() => runMobileWidgetAction(openMobileChatbot)}><img src="/andreagpt-logo-128.png" alt="" /></button>
+          : <>
+            <button type="button" aria-label="Apri sidebar" title="Sidebar" onClick={() => runMobileWidgetAction(openMobileSidebar)}><Menu size={20} /></button>
+            <button type="button" aria-label="Nuova conversazione" title="Nuova conversazione" onClick={() => runMobileWidgetAction(openMobileConversation)}><MessageSquarePlus size={19} /></button>
+            <button type="button" aria-label="Apri Chatbot" title="Chatbot" onClick={() => runMobileWidgetAction(openMobileChatbot)}><Bot size={19} /></button>
+            <button type="button" aria-label="Torna indietro" title="Indietro" onClick={() => runMobileWidgetAction(mobileWidgetBack)}><ArrowLeft size={19} /></button>
+          </>}
+      </nav>
+      {windowOverlay && <header className="window-titlebar"><div className="window-titlebar-region">{menuButton}{toolBackButton}{modelTitle}{topbarActions}</div></header>}
       <aside id="workspace-sidebar" className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`} inert={!sidebarOpen}>
         <div className="sidebar-top">
           <AppBrand onHome={openHome} />
@@ -2310,7 +2498,7 @@ export default function App() {
         </div>
 
         <div className="sidebar-chat-actions">
-          <button className="new-chat" onClick={newChat}><MessageSquarePlus size={18} /> Nuova conversazione</button>
+          <button className="new-chat" onClick={openMobileConversation}><MessageSquarePlus size={18} /> Nuova conversazione</button>
           <button type="button" className="new-chat sidebar-chatbot" onClick={() => setPersonalBoardView("chat")} aria-label="Apri Chatbot" title="Apri Chatbot"><Plus size={19} /></button>
         </div>
 
@@ -2355,6 +2543,7 @@ export default function App() {
         <div className="sidebar-footer">
           <SidebarActivity visible={sidebarOpen} />
           <button type="button" className="sidebar-action" onClick={() => { setWebSearchOpen(true); if (matchMedia("(max-width: 850px)").matches) setSidebarOpen(false); }}><Globe2 size={17} /> Cerca nel web</button>
+          <button type="button" className="sidebar-action" onClick={() => { setModelsPageSelectedId(null); setModelsPageOpen(true); if (matchMedia("(max-width: 850px)").matches) setSidebarOpen(false); }}><Cpu size={17} /> Modello</button>
           <button className="sidebar-action" onClick={() => setPersonalBoardView("report")}><LayoutDashboard size={17} /> Mainboard</button>
           <button type="button" className="sidebar-action" onClick={() => setSystemOpen(true)}><Cpu size={17} /> Sistema</button>
           <button className="sidebar-action" onClick={() => setBrainOpen(true)}><Folder size={17} /> Brain {workIndicator("Brain")}</button>
@@ -2371,32 +2560,13 @@ export default function App() {
 
       <main className="main-panel chat-surface">
         {appearance.loaded && <UniverseBackground key={`${appearance.pictures.map(picture => picture.id).join("|")}:${appearance.preferences.pinned ?? ""}`} images={appearance.pictures.map(picture => ({ id: picture.id, url: picture.url }))} pinnedId={appearance.preferences.pinned} />}
-        <header className="topbar">
-          <button className="icon-button menu-button" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label={sidebarOpen ? "Chiudi menu" : "Apri menu"} aria-expanded={sidebarOpen} aria-controls="workspace-sidebar"><Menu size={21} /></button>
+        {!windowOverlay && <header className="topbar">
+          {menuButton}
+          {toolBackButton}
           <AppBrand onHome={openHome} />
-          <div className="model-title">
-            <span className={`status-dot title-dot ${loading || researchLoading || compactingChat ? "busy" : "idle"}`} aria-label={loading || researchLoading || compactingChat ? "In lavorazione" : "Pronto"} />
-            {specialMode === "ocr"
-              ? <div><strong>OCR locale</strong></div>
-              : specialMode === "yolo"
-                ? <div><strong>Analisi immagine Yolo</strong></div>
-                : specialMode === "analyze"
-                  ? <div><strong>Analyze</strong></div>
-                : specialMode === "agent"
-                  ? <div><strong>Agente{agentConfig?.model ? ` · ${agentConfig.model}` : ""}</strong></div>
-                : imageConversation
-                  ? <div><strong>Qwen Image 2.1</strong></div>
-                : <div><strong>{selectedModel?.name ?? "Caricamento modelli"}</strong></div>}
-          </div>
-          <div className="topbar-actions">
-            <button type="button" className="icon-button topbar-quick-refresh topbar-bell" onClick={() => { setNoticeHistoryOpen(open => !open); setNoticeUnread(0); }} aria-label="Storico notifiche" aria-expanded={noticeHistoryOpen} title="Notifiche"><Bell size={17} />{noticeUnread > 0 && <span className="topbar-bell-dot">{noticeUnread}</span>}</button>
-            {noticeHistoryOpen && <div className="notice-history" role="dialog" aria-label="Storico notifiche">
-              <div className="notice-history-head"><strong>Notifiche</strong>{noticeHistory.length > 0 && <button type="button" onClick={() => setNoticeHistory([])} aria-label="Svuota storico"><Trash2 size={15} /></button>}</div>
-              {noticeHistory.length ? noticeHistory.map(work => <button type="button" key={work.id} className="notice-history-item" onClick={() => { setNoticeHistoryOpen(false); openWorkSection(work.section); }}><strong>{work.label}</strong><small>{workOutcome(work)} · {new Date(work.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</small></button>) : <p>Nessuna notifica</p>}
-            </div>}
-            <button type="button" className="icon-button topbar-quick-refresh" onClick={refreshChatPage} disabled={refreshDisabled} aria-label="Aggiorna pagina" title="Aggiorna"><RefreshCw size={17} /></button>
-          </div>
-        </header>
+          {modelTitle}
+          {topbarActions}
+        </header>}
 
         <section ref={conversationRef} onScroll={handleConversationScroll} className={`conversation ${messages.length ? "has-messages" : ""}${!messages.length && specialMode === "normal" ? " home-empty" : ""}`}>
           {!messages.length ? (
@@ -2523,8 +2693,8 @@ export default function App() {
                   </div>}
                   <div className="composer-tools-actions">
                     <button type="button" className={fileMenuOpen ? "active" : ""} onClick={(event) => { event.stopPropagation(); setFileMenuOpen((open) => !open); }} aria-expanded={fileMenuOpen} aria-controls={fileMenuOpen ? "composer-file-tools" : undefined} disabled={loading}><Folder size={17} /><span>File</span></button>
-                    <button type="button" onClick={newChat} disabled={loading} aria-label="Nuova chat" title="Nuova chat"><Plus size={21} /></button>
-                    <button type="button" onClick={refreshChatPage} disabled={refreshDisabled}><RefreshCw size={17} /><span>Aggiorna</span></button>
+                    <button type="button" onClick={openMobileChatbot} disabled={loading} aria-label="Apri Chatbot" title="Apri Chatbot"><Plus size={20} /><span>Chatbot</span></button>
+                    <button type="button" onClick={refreshChatPage} disabled={refreshDisabled} aria-label="Aggiorna" title="Aggiorna"><RefreshCw size={18} /></button>
                     <button type="button" className="fullscreen-button" onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Esci dallo schermo intero" : "Attiva schermo intero"} title={fullscreen ? "Esci dallo schermo intero" : "Schermo intero"}>{fullscreen ? <Minimize size={19} /> : <Maximize size={19} />}</button>
                   </div>
                 </div>}
@@ -2569,7 +2739,7 @@ export default function App() {
           setMessages(current => current.map(item => item.id === ocrDocument.id ? { ...item, content } : item));
         }} aria-label="Testo del documento OCR" />
       </Modal>}
-      {systemOpen && <Modal mobilePage title="Sistema" className="system-modal" wide onClose={() => setSystemOpen(false)}><Suspense fallback={<p role="status">Lettura risorse…</p>}><SystemPanel selectedModel={selectedModel?.name} /></Suspense></Modal>}
+      {systemOpen && <Modal mobilePage title="Sistema" icon={<Cpu size={17} />} className="system-modal" wide onClose={() => setSystemOpen(false)}><Suspense fallback={<p role="status">Lettura risorse…</p>}><SystemPanel selectedModel={selectedModel?.name} /></Suspense></Modal>}
 
       {diagnosticReportMessageId && (() => {
         const reportMessage = messages.find(message => message.id === diagnosticReportMessageId);
@@ -2594,20 +2764,22 @@ export default function App() {
         </Modal>
       )}
 
-      {webSearchOpen && <Modal title="Cerca nel web" className="fit-modal" mobilePage wide onClose={() => setWebSearchOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><WebSearchPanel /></Suspense></Modal>}
+      {webSearchOpen && <Modal title="Cerca nel web" icon={<Globe2 size={17} />} className="fit-modal" mobilePage wide onClose={() => setWebSearchOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><WebSearchPanel /></Suspense></Modal>}
       {fotoOpen && <Modal title="Foto" className="fit-modal foto-modal" headerSlot="foto-modal-actions" mobilePage wide closeOnBackdrop={false} onClose={() => setFotoOpen(false)}><Suspense fallback={<div className="foto-apertura" role="status" aria-label="Apertura foto"><span className="operation-pulse" /></div>}><FotoPanel /></Suspense></Modal>}
-      {personalBoardView && <Modal title={null} ariaLabel="Chatbot, collezioni e report" className="personal-board-modal" headerSlot="personal-board-actions" mobilePage wide closeOnBackdrop={false} onClose={() => {
+      {personalBoardView && <Modal title={null} ariaLabel="Chatbot, collezioni e log" className="personal-board-modal" headerSlot="personal-board-actions" mobilePage wide closeOnBackdrop={false} onClose={() => {
         const url = new URL(location.href);
         for (const key of ["office", "entry", "collection", "item", "q", "type"]) url.searchParams.delete(key);
         history.replaceState(history.state, "", url);
         setPersonalBoardView(null);
-      }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><PersonalBoard key={personalBoardView} models={visibleModels} startInChat={personalBoardView === "chat"} /></Suspense></Modal>}
-      {socialOpen && <Modal title="Social" className="fit-modal social-modal" headerSlot="social-modal-actions" mobilePage wide onClose={() => setSocialOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><SocialPanel onStart={askNotifyPermission} /></Suspense></Modal>}
-      {candidatureOpen && <Modal title="Candidature" className="fit-modal" wide onClose={() => setCandidatureOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CandidaturePanel /></Suspense></Modal>}
-      {codeOpen && <Modal title="Code" className="fit-modal code-modal" mobilePage wide onClose={() => setCodeOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CodePanel /></Suspense></Modal>}
-      {citeOpen && <Modal mobilePage title="Brain" className="brain-archive-modal" wide onClose={() => setCiteOpen(null)}><Suspense fallback={<div className="thinking">Apro il documento…</div>}><BrainDocumentReader source={citeOpen.source} focus={citeOpen} backLabel="Torna alla chat" onBack={() => setCiteOpen(null)} /></Suspense></Modal>}
-      {brainOpen && <Modal mobilePage title="Brain" className="brain-archive-modal" headerSlot="brain-modal-actions" wide onClose={() => { setBrainOpen(false); void refreshBrainPaths(); }}><Suspense fallback={<div className="thinking">Caricamento archivio…</div>}><BrainPanel showInfo={false} locked={loading} source={brainSource} onSource={setBrainSource} onClose={() => { setBrainOpen(false); void refreshBrainPaths(); }} onOpenGraph={() => { setBrainOpen(false); setBrainGraphOpen(true); }} onOpenEmbedding={() => { setBrainOpen(false); setEmbeddingOpen(true); }} /></Suspense></Modal>}
-      {outputOpen && !compactOpen && <Modal mobilePage hideMobileBack title="Output" className="output-modal fit-modal" wide={Boolean(outputFolder)} compact={!outputFolder}
+      }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><PersonalBoard key={`${personalBoardView}:${personalBoardLocation}`} models={visibleModels} startInChat={personalBoardView === "chat"}
+        backgroundImages={appearance.pictures.map(picture => ({ id: picture.id, url: picture.url }))} backgroundPinnedId={appearance.preferences.pinned} /></Suspense></Modal>}
+      {modelsPageOpen && <Modal title={<span className="models-modal-title">{modelsPageSelectedId ? (visibleModels.find(model => model.id === modelsPageSelectedId)?.name ?? "MODELLO") : "BENCH · CLASSIFICA GENERALE"}</span>} icon={<Cpu size={17} />} className="fit-modal models-page-modal" mobilePage wide onBack={modelsPageSelectedId ? () => setModelsPageSelectedId(null) : undefined} onClose={() => { setModelsPageOpen(false); setModelsPageSelectedId(null); }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><ModelsPage models={visibleModels} selectedId={modelsPageSelectedId} onSelect={setModelsPageSelectedId} /></Suspense></Modal>}
+      {socialOpen && <Modal title="Social" icon={<Bookmark size={17} />} className="fit-modal social-modal" headerSlot="social-modal-actions" mobilePage wide onClose={() => setSocialOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><SocialPanel onStart={askNotifyPermission} /></Suspense></Modal>}
+      {candidatureOpen && <Modal title="Candidature" icon={<Briefcase size={17} />} className="fit-modal" wide onClose={() => setCandidatureOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CandidaturePanel /></Suspense></Modal>}
+      {codeOpen && <Modal title="Code" icon={<Code2 size={17} />} className="fit-modal code-modal" mobilePage wide onClose={() => setCodeOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CodePanel /></Suspense></Modal>}
+      {citeOpen && <Modal mobilePage title="Brain" icon={<Folder size={17} />} className="brain-archive-modal" wide onClose={() => setCiteOpen(null)}><Suspense fallback={<div className="thinking">Apro il documento…</div>}><BrainDocumentReader source={citeOpen.source} focus={citeOpen} backLabel="Torna alla chat" onBack={() => setCiteOpen(null)} /></Suspense></Modal>}
+      {brainOpen && <Modal mobilePage title="Brain" icon={<Folder size={17} />} className="brain-archive-modal" headerSlot="brain-modal-actions" wide onClose={() => { setBrainOpen(false); void refreshBrainPaths(); }}><Suspense fallback={<div className="thinking">Caricamento archivio…</div>}><BrainPanel showInfo={false} locked={loading} source={brainSource} onSource={setBrainSource} onClose={() => { setBrainOpen(false); void refreshBrainPaths(); }} onOpenGraph={() => { setBrainOpen(false); setBrainGraphOpen(true); }} onOpenEmbedding={() => { setBrainOpen(false); setEmbeddingOpen(true); }} /></Suspense></Modal>}
+      {outputOpen && !compactOpen && <Modal mobilePage title="Output" icon={<Folder size={17} />} className="output-modal fit-modal" wide={Boolean(outputFolder)} compact={!outputFolder}
         onBack={outputFolder ? () => setOutputFolder(null) : undefined}
         onClose={() => { setOutputOpen(false); setOutputFolder(null); }}>
         <Suspense fallback={<div className="thinking" role="status">Caricamento risultati…</div>}><OutputPanel folder={outputFolder} files={outputFiles} onFolder={setOutputFolder} onDelete={setOutputDelete}
@@ -2619,11 +2791,12 @@ export default function App() {
             open: () => { setOutputOpen(false); setOutputFolder(null); setResearchOpen(true); },
           } : undefined} /></Suspense>
       </Modal>}
-      {outputOpen && compactOpen && <Modal mobilePage title={compactOpen.folder === "Compatta_chat" ? "Chat compatta" : compactOpen.folder} className="brain-archive-modal" wide onClose={() => { setCompactOpen(null); setOutputOpen(false); setOutputFolder(null); }}><Suspense fallback={<div className="thinking">Apro il file…</div>}><BrainDocumentReader key={`${compactOpen.folder}/${compactOpen.name}`} source={`OUTPUT/${compactOpen.folder}/${compactOpen.name}`} url={`/api/output/${compactOpen.folder}/${encodeURIComponent(compactOpen.name)}/content`} backLabel="Torna ai risultati" onBack={() => setCompactOpen(null)} image={compactOpen.folder === "Analyze" ? outputFiles.analyze.find(file => file.name === compactOpen.name)?.thumb : undefined} onClose={() => { setCompactOpen(null); setOutputOpen(false); setOutputFolder(null); }} onSave={async content => { const response = await fetch(`/api/output/${compactOpen.folder}/${encodeURIComponent(compactOpen.name)}/content`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content }) }); if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? "Salvataggio non riuscito."); }} onDelete={() => setOutputDelete({ folder: compactOpen.folder, name: compactOpen.name })} /></Suspense></Modal>}
+      {outputOpen && compactOpen && <Modal mobilePage hideBack title={compactOpen.folder === "Compatta_chat" ? "Chat compatta" : compactOpen.folder} className="brain-archive-modal" wide onClose={() => { setCompactOpen(null); setOutputOpen(false); setOutputFolder(null); }}><Suspense fallback={<div className="thinking">Apro il file…</div>}><BrainDocumentReader key={`${compactOpen.folder}/${compactOpen.name}`} source={`OUTPUT/${compactOpen.folder}/${compactOpen.name}`} url={`/api/output/${compactOpen.folder}/${encodeURIComponent(compactOpen.name)}/content`} backLabel="Torna ai risultati" onBack={() => setCompactOpen(null)} image={compactOpen.folder === "Analyze" ? outputFiles.analyze.find(file => file.name === compactOpen.name)?.thumb : undefined} onClose={() => { setCompactOpen(null); setOutputOpen(false); setOutputFolder(null); }} onSave={async content => { const response = await fetch(`/api/output/${compactOpen.folder}/${encodeURIComponent(compactOpen.name)}/content`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content }) }); if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? "Salvataggio non riuscito."); }} onDelete={() => setOutputDelete({ folder: compactOpen.folder, name: compactOpen.name })} /></Suspense></Modal>}
       {outputDelete && <Modal title="Conferma eliminazione" compact onClose={() => setOutputDelete(null)}><p>Eliminare definitivamente <strong>{outputDelete.name}</strong>?</p><div className="dialog-actions"><button className="secondary-action" onClick={() => setOutputDelete(null)}>Annulla</button><button className="danger-action" onClick={() => { const { folder, name } = outputDelete; void fetch(`/api/output/${folder}/${encodeURIComponent(name)}`, { method: "DELETE" }).then(async response => { if (!response.ok) { const message = (await response.json().catch(() => ({}))).error ?? "Eliminazione non riuscita."; window.alert(message); throw new Error(message); } return fetch("/api/output"); }).then(response => response.json()).then(data => { setOutputFiles(data); setOutputDelete(null); setCompactOpen(current => current?.folder === folder && current.name === name ? null : current); }).catch(() => undefined); }}>Elimina</button></div></Modal>}
       {researchOpen && <Modal
         className={expandedNews ? "research-modal-fullscreen" : researchResult?.article ? "research-modal" : "research-initial"}
         compact={!researchResult?.article && !expandedNews}
+        hideBack={false}
         title={<span className="newspaper-modal-title"><Newspaper size={19} /> Edizione News{researchLoading && researchProgress ? <small className="research-progress">{researchProgress.done}/{researchProgress.total}</small> : null}</span>}
         actions={<>
           {researchLoading && <button className="icon-button" onClick={stopResearch} aria-label="Interrompi" title="Interrompi"><Square size={15} fill="currentColor" /></button>}
@@ -2646,7 +2819,7 @@ export default function App() {
 
 
       {instructionsOpen && (
-        <Modal mobilePage title="Istruzioni" className="fit-modal" actions={<button className="icon-button" onClick={() => setInstructionsInfoOpen(value => !value)} aria-label="Info" title="Info" aria-expanded={instructionsInfoOpen}><Info size={17} /></button>} onClose={() => { setInstructionsOpen(false); setInstructionsInfoOpen(false); }} footer={<button type="button" className="primary-action" onClick={() => { setInstructionsOpen(false); setInstructionsInfoOpen(false); }}>Salva istruzioni</button>}>
+        <Modal mobilePage title="Istruzioni" icon={<FileText size={17} />} className="fit-modal" actions={<button className="icon-button" onClick={() => setInstructionsInfoOpen(value => !value)} aria-label="Info" title="Info" aria-expanded={instructionsInfoOpen}><Info size={17} /></button>} onClose={() => { setInstructionsOpen(false); setInstructionsInfoOpen(false); }} footer={<button type="button" className="primary-action" onClick={() => { setInstructionsOpen(false); setInstructionsInfoOpen(false); }}>Salva istruzioni</button>}>
           <div className="instructions-panel editor">
             {instructionsInfoOpen && <p>Le istruzioni attive vengono inviate al modello. La cartella <code>ISTRUZIONI</code> resta come copia fisica leggibile nel progetto.</p>}
             <div className="instruction-actions">
@@ -2673,7 +2846,7 @@ export default function App() {
       )}
 
       {settingsOpen && (
-        <Modal title="Impostazioni" className="settings-modal fit-modal" mobilePage onClose={() => setSettingsOpen(false)} footer={<button type="button" className="primary-action" onClick={() => setSettingsOpen(false)}>Salva modifiche</button>}>
+        <Modal title="Impostazioni" icon={<Settings2 size={17} />} className="settings-modal fit-modal" mobilePage onClose={() => setSettingsOpen(false)} footer={<button type="button" className="primary-action" onClick={() => setSettingsOpen(false)}>Salva modifiche</button>}>
           <div className="settings-compact">
           <div className="settings-group">
             <div className="settings-label">Tema</div>
@@ -2719,7 +2892,7 @@ export default function App() {
                   <tr>
                     <td title="Qwen/Qwen3-VL-2B-Instruct · Analyze">Qwen3-VL 2B</td>
                     <td className="models-na">—</td>
-                    <td><select aria-label="Output Qwen3-VL 2B" value={settings.visionMaxTokens ?? 1024} onChange={event => setSettings({ ...settings, visionMaxTokens: Number(event.target.value) as NonNullable<ChatSettings["visionMaxTokens"]> })}><option value={256}>256</option><option value={512}>512</option><option value={1024}>1024</option></select></td>
+                    <td><select aria-label="Output Qwen3-VL 2B" value={settings.visionMaxTokens ?? 256} onChange={event => setSettings({ ...settings, visionMaxTokens: Number(event.target.value) as NonNullable<ChatSettings["visionMaxTokens"]> })}><option value={256}>256</option><option value={512}>512</option><option value={1024}>1024</option></select></td>
                   </tr>
                 </tbody>
               </table>
@@ -2949,12 +3122,12 @@ function AppBrand({ onHome }: { onHome: () => void }) {
   return <button type="button" className="app-brand" aria-label="AndreaGPT, pagina iniziale" title="Pagina iniziale" onClick={onHome}><img src="/andreagpt-app-192.png" alt="" width={32} height={32} /><strong>AndreaGPT</strong></button>;
 }
 
-function Modal({ title, ariaLabel, onClose, onBack, children, headerSlot, actions, footer, wide = false, compact = false, mobilePage = false, hideMobileBack = false, closeOnBackdrop = true, className = "" }: { title: React.ReactNode; ariaLabel?: string; onClose: () => void; onBack?: () => void; children: React.ReactNode; headerSlot?: string; actions?: React.ReactNode; footer?: React.ReactNode; wide?: boolean; compact?: boolean; mobilePage?: boolean; hideMobileBack?: boolean; closeOnBackdrop?: boolean; className?: string }) {
+function Modal({ title, icon, ariaLabel, onClose, onBack, children, headerSlot, actions, footer, wide = false, compact = false, mobilePage = false, hideBack = compact, closeOnBackdrop = true, className = "" }: { title: React.ReactNode; icon?: React.ReactNode; ariaLabel?: string; onClose: () => void; onBack?: () => void; children: React.ReactNode; headerSlot?: string; actions?: React.ReactNode; footer?: React.ReactNode; wide?: boolean; compact?: boolean; mobilePage?: boolean; hideBack?: boolean; closeOnBackdrop?: boolean; className?: string }) {
   return <div className={`modal-backdrop${compact ? " compact-backdrop" : ""}${mobilePage ? " mobile-page-backdrop" : ""}`} onClick={(event) => { if (closeOnBackdrop && event.target === event.currentTarget) onClose(); }}>
     <section className={`modal ${wide ? "wide" : ""} ${compact ? "compact-modal" : ""} ${className}`} role="dialog" aria-modal="true" aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)} onClick={(event) => event.stopPropagation()}>
       <header>
-        {(onBack || (mobilePage && !hideMobileBack)) && <button type="button" className={`modal-back${!onBack ? " mobile-page-back" : ""}`} aria-label="Indietro" onClick={onBack ?? onClose}><ChevronLeft size={19} /></button>}
-        {title !== null && <h2>{title}</h2>}
+        {!hideBack && <button type="button" className="modal-back" aria-label="Indietro" title="Indietro" onClick={onBack ?? onClose}><ChevronLeft size={19} /></button>}
+        {title !== null && <h2 className={icon ? "modal-section-title" : undefined}>{icon && <span className="modal-section-icon">{icon}</span>}{icon ? <span className="modal-section-label">{title}</span> : title}</h2>}
         {headerSlot && <div id={headerSlot} className="modal-header-slot" />}
         {actions && <div className="modal-actions">{actions}</div>}
         <button type="button" className="icon-button" aria-label="Chiudi" onClick={onClose}><X size={19} /></button>

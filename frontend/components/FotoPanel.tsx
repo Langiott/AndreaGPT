@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FotoCollegamento } from './FotoCollegamento';
-import { AlertTriangle, Check, CheckCheck, ChevronLeft, ChevronRight, Link2, Maximize, Minimize, RefreshCw, Search, Square, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCheck, ChevronLeft, ChevronRight, FolderPlus, Link2, Maximize, Minimize, RefreshCw, Search, Square, Trash2, X } from "lucide-react";
+import type { Collection } from "../../backend/office/office_collections";
 import { userErrorMessage } from "../utils/errors";
 import { SearchField } from "./SearchField";
 
@@ -13,6 +14,7 @@ interface Volto { id: number; persona: number | null; nome: string | null; confe
 interface Dettaglio { id: number; remoto: string; scattata: number; categoria: string; tag: string; testo: string; volti: Volto[] }
 
 const PAGINA = 72;
+const CESTINO = "cestino";
 const VOLTI_RIGA = 10;
 const PASSI: Record<Passo, string> = { "": "", collegamento: "Collego…", elenco: "Leggo la galleria…", analisi: "Analisi", volti: "Raggruppo i volti…" };
 
@@ -53,7 +55,7 @@ export function FotoPanel() {
   const [aperta, setAperta] = useState<number>();
   const [selezione, setSelezione] = useState<Set<number>>(new Set());
   const [chiediElimina, setChiediElimina] = useState<number[]>();
-  // Clic singolo apre (dopo una breve attesa per riconoscere il doppio clic); doppio clic o tocco lungo seleziona.
+  const [fotoDaAssociare, setFotoDaAssociare] = useState<number[]>();
   const tocco = useRef<{ timer?: number; lungo?: boolean }>({});
   const [collega, setCollega] = useState(false);
   const [error, setError] = useState("");
@@ -87,16 +89,20 @@ export function FotoPanel() {
     try { setPersone((await api<{ persone: Persona[] }>("/api/foto/persone")).persone.sort((a, b) => (a.nome || "\uffff").localeCompare(b.nome || "\uffff", "it", { sensitivity: "base", numeric: true }) || a.id - b.id)); } catch { /* indice ancora vuoto */ }
   }, []);
   const filtro = JSON.stringify([cerca, persona, categoria]);
+  const cestino = categoria === CESTINO;
   const carica = useCallback(async (offset: number) => {
     const corrente = caricamento.current;
     if (corrente.filtro !== filtro || corrente.chiamata) return;
     const chiamata = Symbol();
     corrente.chiamata = chiamata;
     const params = new URLSearchParams({ q: "", offset: String(offset), limit: String(PAGINA) });
-    if (cerca) params.set("persone", cerca);
-    if (persona) params.set("persona", String(persona));
-    // Con una persona scelta valgono tutte le sue foto, anche quelle classificate come screenshot o schermo.
-    else if (categoria && !cerca) params.set("categoria", categoria);
+    if (cestino) params.set("categoria", CESTINO);
+    else {
+      if (cerca) params.set("persone", cerca);
+      if (persona) params.set("persona", String(persona));
+      // Con una persona scelta valgono tutte le sue foto, anche quelle classificate come screenshot o schermo.
+      else if (categoria && !cerca) params.set("categoria", categoria);
+    }
     try {
       const result = await api<{ foto: Foto[]; totale: number }>(`/api/foto/lista?${params}`);
       if (caricamento.current !== corrente) return;
@@ -111,7 +117,7 @@ export function FotoPanel() {
     } catch (caught) {
       if (caricamento.current === corrente) setError(userErrorMessage(caught, "Ricerca non riuscita."));
     } finally { if (corrente.chiamata === chiamata) corrente.chiamata = undefined; }
-  }, [cerca, persona, categoria, filtro]);
+  }, [cerca, persona, categoria, cestino, filtro]);
 
   useEffect(() => { void ricaricaStato(); void ricaricaPersone(); }, [ricaricaStato, ricaricaPersone]);
   useEffect(() => {
@@ -158,6 +164,19 @@ export function FotoPanel() {
   function alterna(id: number) {
     setSelezione(prev => { const nuova = new Set(prev); if (!nuova.delete(id)) nuova.add(id); return nuova; });
   }
+  function scegliCategoria(next: string) {
+    if (cestino !== (next === CESTINO)) {
+      window.clearTimeout(tocco.current.timer);
+      tocco.current.lungo = false;
+      setQ("");
+      setCerca("");
+      setSelezione(new Set());
+      setAperta(undefined);
+      setScegliProfilo(undefined);
+    }
+    setCategoria(next);
+    setPersona(undefined);
+  }
   async function elimina(ids: number[]) {
     await azione(async () => {
       await api("/api/foto/elimina", { ids });
@@ -168,6 +187,7 @@ export function FotoPanel() {
       fotoCaricate.current = Math.max(0, fotoCaricate.current - ids.length);
       setTotale(current => Math.max(0, current - ids.length));
       setRevision(value => value + 1);
+      if (cestino) aggiornaGriglia();
       await Promise.all([ricaricaPersone(), ricaricaStato()]);
     });
   }
@@ -177,7 +197,7 @@ export function FotoPanel() {
 
   const comandi = (
     <div className="foto-testata">
-      <SearchField className="foto-cerca" label="Cerca persone" value={q} onChange={value => { setQ(value); setPersona(undefined); setScegliProfilo(undefined); }} />
+      <SearchField className="foto-cerca" label="Cerca persone" value={q} onChange={value => { if (cestino) scegliCategoria(""); setQ(value); setPersona(undefined); setScegliProfilo(undefined); }} />
       <button type="button" className="foto-tasto foto-icona foto-intero-toggle" onClick={() => setIntero(!intero)} aria-label={intero ? "Riduci" : "Schermo intero"} title={intero ? "Riduci" : "Schermo intero"}>{intero ? <Minimize size={14} /> : <Maximize size={14} />}</button>
       <button type="button" className={`foto-tasto${collega ? " active" : ""}`} onClick={() => setCollega(!collega)} aria-expanded={collega} title={stato?.collegato ? `Collegato · ${stato.dispositivo}` : "Non collegato"}>
         <span className={`foto-punto${stato?.collegato ? " ok" : ""}`} /><Link2 size={14} /><span className="foto-etichetta">Collega</span>
@@ -196,12 +216,11 @@ export function FotoPanel() {
       <Avvisi voci={[...(error ? [error] : []), ...(stato?.errori ?? [])]} />
       {aggiornamento && <button type="button" className="foto-tasto foto-griglia-aggiorna" onClick={aggiornaGriglia}>Aggiorna griglia</button>}
 
-      {categorie.length > 0 && (
-        <Schede>
-          <button type="button" role="tab" aria-selected={!categoria} className={!categoria ? "active" : ""} onClick={() => { setCategoria(""); setPersona(undefined); }}>Tutte {riepilogo?.foto ?? ""}</button>
-          {categorie.map(([nome, n]) => <button key={nome} type="button" role="tab" aria-selected={categoria === nome} className={categoria === nome ? "active" : ""} onClick={() => { setCategoria(categoria === nome ? "" : nome); setPersona(undefined); }}>{nome} {n}</button>)}
-        </Schede>
-      )}
+      <Schede>
+        <button type="button" role="tab" aria-selected={!categoria} className={!categoria ? "active" : ""} onClick={() => scegliCategoria("")}>Tutte {riepilogo?.foto ?? ""}</button>
+        {categorie.map(([nome, n]) => <button key={nome} type="button" role="tab" aria-selected={categoria === nome} className={categoria === nome ? "active" : ""} onClick={() => scegliCategoria(categoria === nome ? "" : nome)}>{nome} {n}</button>)}
+        <button type="button" role="tab" aria-selected={cestino} className={cestino ? "active" : ""} onClick={() => scegliCategoria(CESTINO)}>Cestino</button>
+      </Schede>
 
       {(categoria === "persone" || !!cerca) && persone.length > 0 && (
         <div className={`foto-volti${tuttiVolti ? " tutti" : ""}`} role="list">
@@ -217,7 +236,7 @@ export function FotoPanel() {
       {selezionata && <SchedaPersona key={selezionata.id} persona={selezionata} persone={persone} onCambio={async (via) => { if (via) setPersona(undefined); await ricaricaPersone(); }} onErrore={setError} />}
       {scegliProfilo === persona && scegliProfilo && <div className="foto-profilo-scelta" role="status"><span>Scegli una foto di {selezionata?.nome || "questa persona"} per il profilo.</span><button type="button" aria-label="Annulla scelta foto profilo" title="Annulla" onClick={() => setScegliProfilo(undefined)}><X size={14} /></button></div>}
 
-      {(cerca || persona || categoria) && <small className="foto-conta">{totale} foto</small>}
+      {(cerca || persona || categoria) && <small className="foto-conta">{totale} foto{cestino ? " da rivedere" : ""}</small>}
       <div className="foto-griglia">
         {foto.map((item, index) => (
           <button key={item.id} type="button" className={selezione.has(item.id) ? "scelta" : undefined} aria-pressed={selezione.size ? selezione.has(item.id) : undefined}
@@ -242,20 +261,24 @@ export function FotoPanel() {
           </button>
         ))}
       </div>
-      {!foto.length && <p className="cand-empty">{stato?.foto ? "Nessuna foto." : "Vuoto."}</p>}
+      {!foto.length && <p className="cand-empty">{cestino ? "Nessuna foto nel cestino." : stato?.foto ? "Nessuna foto." : "Vuoto."}</p>}
       <div ref={fondo} aria-hidden="true" />
       {fotoCaricate.current < totale && <button type="button" className="foto-tasto" onClick={() => void carica(fotoCaricate.current)}>Carica altre foto</button>}
       {selezione.size > 0 && (
         <div className="foto-selezione">
           <strong>{selezione.size}</strong>
           <button type="button" onClick={() => setSelezione(new Set(foto.map(item => item.id)))} title="Seleziona tutte quelle caricate"><CheckCheck size={15} /> Tutte</button>
+          <button type="button" onClick={() => setFotoDaAssociare([...selezione])}><FolderPlus size={15} /> Associa</button>
           <button type="button" className="pericolo" onClick={() => setChiediElimina([...selezione])}><Trash2 size={15} /> Elimina</button>
           <button type="button" aria-label="Annulla selezione" onClick={() => setSelezione(new Set())}><X size={15} /></button>
         </div>
       )}
       {chiediElimina && <Dialogo titolo={chiediElimina.length === 1 ? "Eliminare la foto?" : `Eliminare ${chiediElimina.length} foto?`} testo="Tolte dall'app, restano sul telefono." conferma="Elimina" onAnnulla={() => setChiediElimina(undefined)} onOk={() => { const ids = chiediElimina; setChiediElimina(undefined); void elimina(ids); }} />}
+      {fotoDaAssociare && <AssociaCollezione ids={fotoDaAssociare} onChiudi={() => setFotoDaAssociare(undefined)} onSalvate={ids => {
+        setSelezione(current => new Set([...current].filter(id => !ids.has(id))));
+      }} />}
       {aperta !== undefined && foto[aperta] && (
-        <Visore id={foto[aperta].id} persone={persone} onChiudi={() => setAperta(undefined)} onPrecedente={aperta > 0 ? () => setAperta(aperta - 1) : undefined} onSuccessiva={aperta < foto.length - 1 ? () => setAperta(aperta + 1) : undefined} onCambio={ricaricaPersone} onElimina={id => setChiediElimina([id])} />
+        <Visore id={foto[aperta].id} persone={persone} onChiudi={() => setAperta(undefined)} onPrecedente={aperta > 0 ? () => setAperta(aperta - 1) : undefined} onSuccessiva={aperta < foto.length - 1 ? () => setAperta(aperta + 1) : undefined} onCambio={ricaricaPersone} onElimina={id => setChiediElimina([id])} onAssocia={id => setFotoDaAssociare([id])} dialogoAperto={Boolean(chiediElimina || fotoDaAssociare)} />
       )}
     </div>
   );
@@ -395,13 +418,17 @@ function SchedaPersona({ persona, persone, onCambio, onErrore }: { persona: Pers
   );
 }
 
-function Visore({ id, persone, onChiudi, onPrecedente, onSuccessiva, onCambio, onElimina }: { id: number; persone: Persona[]; onChiudi: () => void; onPrecedente?: () => void; onSuccessiva?: () => void; onCambio: () => Promise<void>; onElimina: (id: number) => void }) {
+function Visore({ id, persone, onChiudi, onPrecedente, onSuccessiva, onCambio, onElimina, onAssocia, dialogoAperto }: {
+  id: number; persone: Persona[]; onChiudi: () => void; onPrecedente?: () => void; onSuccessiva?: () => void;
+  onCambio: () => Promise<void>; onElimina: (id: number) => void; onAssocia: (id: number) => void; dialogoAperto: boolean;
+}) {
   const [dettaglio, setDettaglio] = useState<Dettaglio>();
   const [originale, setOriginale] = useState(false);
   const gesto = useRef<{ x: number; y: number } | undefined>(undefined);
   const ricarica = useCallback(async () => { try { setDettaglio(await api<Dettaglio>(`/api/foto/${id}`)); } catch { setDettaglio(undefined); } }, [id]);
   useEffect(() => { setOriginale(false); setDettaglio(undefined); void ricarica(); }, [ricarica]);
   useEffect(() => {
+    if (dialogoAperto) return;
     const tasti = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.stopImmediatePropagation(); onChiudi(); }
       else if (event.key === "ArrowLeft") onPrecedente?.();
@@ -409,7 +436,7 @@ function Visore({ id, persone, onChiudi, onPrecedente, onSuccessiva, onCambio, o
     };
     window.addEventListener("keydown", tasti, true);
     return () => window.removeEventListener("keydown", tasti, true);
-  }, [onChiudi, onPrecedente, onSuccessiva]);
+  }, [dialogoAperto, onChiudi, onPrecedente, onSuccessiva]);
   const [nuovo, setNuovo] = useState<{ volto: number; nome: string }>();
   async function assegna(faccia: Volto, valore: string, nome = "") {
     if (valore === "nuova" && !nome) { setNuovo({ volto: faccia.id, nome: "" }); return; }
@@ -441,6 +468,7 @@ function Visore({ id, persone, onChiudi, onPrecedente, onSuccessiva, onCambio, o
         {onSuccessiva && <button type="button" className="foto-nav dx" aria-label="Successiva" onClick={onSuccessiva}><ChevronRight size={22} /></button>}
         <button type="button" className="foto-chiudi" aria-label="Chiudi" onClick={onChiudi}><X size={20} /></button>
         <button type="button" className="foto-chiudi foto-cestino" aria-label="Elimina foto" title="Elimina" onClick={() => onElimina(id)}><Trash2 size={18} /></button>
+        <button type="button" className="foto-chiudi foto-associa-collezione" aria-label="Associa" title="Associa" onClick={() => onAssocia(id)}><FolderPlus size={18} /></button>
       </div>
       {dettaglio && (
         <div className="foto-info">
@@ -524,6 +552,79 @@ function PersonaPicker({ volto: faccia, persone, label, onChange }: { volto?: Vo
 }
 
 /** Conferma nello stile dell'app (al posto di window.confirm). */
+function AssociaCollezione({ ids, onChiudi, onSalvate }: { ids: number[]; onChiudi: () => void; onSalvate: (ids: Set<number>) => void }) {
+  const dialogo = useRef<HTMLDialogElement>(null);
+  const [pendenti, setPendenti] = useState(ids);
+  const [collezioni, setCollezioni] = useState<Collection[]>();
+  const [destinazione, setDestinazione] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [esito, setEsito] = useState("");
+  const [errore, setErrore] = useState("");
+  useLayoutEffect(() => {
+    const nodo = dialogo.current;
+    if (nodo && !nodo.open) nodo.showModal();
+  }, []);
+  useEffect(() => {
+    let attivo = true;
+    void api<Collection[]>("/api/office/collections/destinations").then(lista => {
+      if (attivo) setCollezioni(lista);
+    }, caught => {
+      if (attivo) setErrore(userErrorMessage(caught, "Impossibile caricare le collezioni."));
+    });
+    return () => { attivo = false; };
+  }, []);
+
+  async function salva() {
+    const collezione = collezioni?.find(item => item.id === destinazione);
+    if (!collezione || busy || !pendenti.length) return;
+    setBusy(true);
+    setEsito("");
+    setErrore("");
+    const salvate = new Set<number>();
+    let anteprime = 0;
+    let primoErrore = "";
+    for (const photoId of pendenti) {
+      try {
+        const result = await api<{ preview: boolean }>(`/api/office/collections/${collezione.id}/indexed-photos`, { photoId });
+        salvate.add(photoId);
+        if (result.preview) anteprime++;
+      } catch (caught) {
+        primoErrore ||= userErrorMessage(caught, "Associazione non riuscita.");
+      }
+    }
+    const rimaste = pendenti.filter(id => !salvate.has(id));
+    onSalvate(salvate);
+    if (!rimaste.length) {
+      onChiudi();
+      return;
+    }
+    setPendenti(rimaste);
+    if (salvate.size) setEsito(`${salvate.size === 1 ? "1 foto associata" : `${salvate.size} foto associate`} a «${collezione.title}».${anteprime ? ` Anteprime salvate: ${anteprime}.` : ""}`);
+    setErrore(`${rimaste.length === 1 ? "1 foto da riprovare" : `${rimaste.length} foto da riprovare`}. ${primoErrore}`);
+    setBusy(false);
+  }
+
+  return createPortal(
+    <dialog ref={dialogo} className="foto-dialogo foto-collezione-dialogo" aria-label="Associa" onCancel={event => { event.preventDefault(); if (!busy) onChiudi(); }}>
+      <form onSubmit={event => { event.preventDefault(); void salva(); }}>
+        <strong>Associa</strong>
+        <select aria-label="Collezione" value={destinazione} disabled={busy || !collezioni?.length} onChange={event => setDestinazione(event.target.value)}>
+          <option value="">{collezioni ? "Scegli una collezione" : errore ? "Collezioni non disponibili" : "Caricamento…"}</option>
+          {collezioni?.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+        {collezioni?.length === 0 && <p>Nessuna collezione disponibile.</p>}
+        {esito && <p role="status">{esito}</p>}
+        {errore && <p className="cand-error" role="alert">{errore}</p>}
+        <div className="foto-dialogo-azioni">
+          <button type="button" disabled={busy} onClick={onChiudi}>Annulla</button>
+          <button type="submit" className="foto-collezione-salva" disabled={!destinazione || busy}>{busy ? "Salvataggio…" : "Salva"}</button>
+        </div>
+      </form>
+    </dialog>,
+    document.querySelector(".app-shell") ?? document.body,
+  );
+}
+
 function Dialogo({ volto: copertina, titolo, testo, conferma, onOk, onAnnulla }: { volto?: number; titolo: string; testo?: string; conferma: string; onOk: () => void; onAnnulla: () => void }) {
   useEffect(() => {
     const tasti = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopImmediatePropagation(); onAnnulla(); } };

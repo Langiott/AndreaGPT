@@ -18,6 +18,7 @@ import { readPageForNote } from "./office/web_note";
 import { privateAccess } from "./private_access";
 import { catalogPhotoSchema, entrySchema, localDay, planSchema, operationSchema, priceCandidate, priceSchema, requestSchema } from "./office/office_schema";
 import { collectionRoutes } from "./office/office_collection_routes";
+import { officeAttachmentLimitMb, officeRequestBodyLimit } from "./office/office_attachment_limits";
 import { localContext, type LocalMessage } from "./context/context";
 import { enrichModel, GEMMA_INFO, GLM_INFO, humanizeOllamaId, MINIMAX_INFO, OLLAMA_INFO, OLLAMA_MODEL, OLLAMA_MODELS, OLLAMA_NUM_CTX, ollamaErrorMessage, OLLAMA_QWEN3_14B, OLLAMA_QWEN3_INFO, OLLAMA_QWEN3_CODER_INFO, OLLAMA_QWEN3_CODER_MODEL } from "./model/models";
 import { routeLocally } from "./router/router";
@@ -90,7 +91,7 @@ function toolWorker(python: string, script: string, timeoutMs: number) {
 
 /** Chat in corso: vengono annullate alla chiusura del server. */
 const activeChats = new Set<AbortController>();
-const visionWorker = new JsonLineWorker(process.env.VISION_PYTHON || process.env.DOCTR_PYTHON || "python", [qwenVisionScript, "--serve", "--model", process.env.VISION_MODEL || "Qwen/Qwen3-VL-2B-Instruct", "--device", process.env.VISION_DEVICE || "auto"], 12 * 60_000);
+const visionWorker = new JsonLineWorker(process.env.VISION_PYTHON || process.env.DOCTR_PYTHON || "python", [qwenVisionScript, "--serve", "--model", process.env.VISION_MODEL || "Qwen/Qwen3-VL-2B-Instruct", "--device", process.env.VISION_DEVICE || "auto"], Number(process.env.VISION_TIMEOUT_MS) || 8 * 60_000);
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [id, job] of imageJobs) if (now - job.startedAt > IMAGE_TIMEOUT_MS + 5 * 60_000) imageJobs.delete(id);
@@ -453,6 +454,10 @@ app.post("/api/research", express.json({ limit: "1mb" }), async (request, respon
 app.use("/api/brain/upload", express.json({ limit: "270mb" }));
 app.use(["/api/convert", "/api/convert/zip", "/api/audio/transcribe"], express.json({ limit: "140mb" }));
 app.use("/api/office/collections", express.json({ limit: "11mb" }));
+app.use("/api/office/requests", express.json({ limit: officeRequestBodyLimit }), (error: { type?: string }, _request: express.Request, response: express.Response, next: express.NextFunction) => {
+  if (error.type !== "entity.too.large") { next(error); return; }
+  response.status(413).json({ error: `Gli allegati possono occupare al massimo ${officeAttachmentLimitMb} MB in totale.` });
+});
 app.use(express.json({ limit: "60mb" }));
 
 const officeTimeZone = process.env.OFFICE_TIMEZONE?.trim() || "Europe/Rome";
@@ -567,9 +572,10 @@ officeRouter.use((request, response, next) => {
   next();
 });
 officeRouter.get("/", (_request, response) => response.json({
-  ...office.snapshot(), ...currentOfficeModel,
+  ...office.snapshot(), ...currentOfficeModel, documentItemCount: office.collections.documentItemCount(),
 }));
-officeRouter.use("/collections", collectionRoutes(office.collections));
+office.collections.ensureDocuments();
+officeRouter.use("/collections", collectionRoutes(office.collections, foto.perCollezione));
 officeRouter.get("/activity", (_request, response) => {
   officeActivityStreams.add(response);
   response.set({
@@ -1091,7 +1097,7 @@ app.post("/api/analyze-image", async (request, response) => {
   try {
     await fs.mkdir(analysisRoot, { recursive: true });
     await fs.writeFile(inputPath, Buffer.from(parsed.data.data.slice(parsed.data.data.indexOf(",") + 1), "base64"));
-    const parsedResult = await visionWorker.request<{ text?: string; resized?: { width: number; height: number }; model?: string; device?: string }>({ input: inputPath, prompt: parsed.data.prompt, max_pixels: Number(process.env.VISION_MAX_PIXELS) || 262144, max_tokens: parsed.data.maxTokens ?? (Number(process.env.VISION_MAX_TOKENS) || 1024) }, controller.signal);
+    const parsedResult = await visionWorker.request<{ text?: string; resized?: { width: number; height: number }; model?: string; device?: string }>({ input: inputPath, prompt: parsed.data.prompt, max_pixels: Number(process.env.VISION_MAX_PIXELS) || 262144, max_tokens: parsed.data.maxTokens ?? (Number(process.env.VISION_MAX_TOKENS) || 256) }, controller.signal);
     // Una descrizione d'immagine non è codice: il modello a volte apre ``` senza chiuderlo e tutto il resto diventa un blocco codice.
     const text = (parsedResult.text || "").replace(/^[ \t]*```[\w-]*[ \t]*$/gm, "").replace(/\n{3,}/g, "\n\n").trim() || "Nessuna descrizione restituita.";
     let savedName: string | undefined;
@@ -1107,7 +1113,7 @@ app.post("/api/analyze-image", async (request, response) => {
   } catch (error) {
     if (controller.signal.aborted || response.headersSent) return;
     const message = error instanceof Error ? error.message : "Errore Qwen3-VL.";
-    if (/timed?\s*out|timeout|ETIMEDOUT/i.test(message)) response.status(504).json({ error: "Analyze ha superato 12 minuti. Riduci dimensione/numero delle immagini o usa un runtime Python con accelerazione GPU/XPU." });
+    if (/timed?\s*out|timeout|ETIMEDOUT/i.test(message)) response.status(504).json({ error: "Analyze ha superato 8 minuti. Riduci dimensione/numero delle immagini o usa un runtime Python con accelerazione GPU/XPU." });
     else if (/No module named|cannot import name|ModuleNotFoundError|No such file|not found|is not recognized/i.test(message)) response.status(503).json({ error: "Qwen3-VL non è installato o non è raggiungibile. Configura VISION_PYTHON e installa transformers, torch, qwen-vl-utils e Pillow." });
     else response.status(500).json({ error: `Analisi immagine non riuscita: ${message.slice(0, 350)}` });
   } finally {
@@ -1304,6 +1310,131 @@ app.post("/api/brain/upload", async (request, response) => {
   try { response.json(await (await brainModule()).indexBrain(parsed.data.files, parsed.data.preset)); }
   catch (error) { response.status(503).json({ error: `${error instanceof Error ? error.message : "Caricamento fallito."} Se i file risultano già salvati nell'archivio, premi Reindicizza per riprovare.` }); }
 });
+// Progetti del Brain: elenco dei repository locali (ANDREA-BRAIN/progetti) con
+// README e immagini, così la sezione GitHub della Mainboard può mostrarli.
+const brainProjectsRoot = path.join(brainRoot, "progetti");
+const projectImageMime: Record<string, string> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+  ".webp": "image/webp", ".svg": "image/svg+xml", ".bmp": "image/bmp", ".avif": "image/avif",
+};
+async function resolveBrainProject(name: string): Promise<string | null> {
+  if (!name || name.length > 200) return null;
+  const root = path.resolve(brainProjectsRoot);
+  const dir = path.resolve(root, name);
+  if (dir === root || path.dirname(dir) !== root) return null;
+  try { const stat = await fs.stat(dir); return stat.isDirectory() ? dir : null; } catch { return null; }
+}
+async function findProjectReadme(dir: string): Promise<string | null> {
+  let names: string[];
+  try { names = (await fs.readdir(dir, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name); } catch { return null; }
+  return names.find(name => /^readme\.md$/i.test(name))
+    ?? names.find(name => /^readme\.(markdown|txt)$/i.test(name))
+    ?? names.find(name => /^readme/i.test(name))
+    ?? null;
+}
+async function collectProjectImages(dir: string, rel = "", depth = 0): Promise<string[]> {
+  if (depth > 4) return [];
+  let entries: import("node:fs").Dirent[];
+  try { entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true }); } catch { return []; }
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".index" || entry.name.startsWith(".")) continue;
+    const next = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...await collectProjectImages(dir, next, depth + 1));
+    else if (projectImageMime[path.extname(entry.name).toLowerCase()]) found.push(next);
+  }
+  return found;
+}
+function projectHeading(text: string, fallback: string) {
+  const heading = /^\s*#\s+(.+?)\s*$/m.exec(text)?.[1]?.replace(/[#*_`]/g, "").trim();
+  return heading || fallback.replace(/[_-]+/g, " ").trim();
+}
+app.get("/api/brain/projects", async (_request, response) => {
+  try {
+    const entries = await fs.readdir(brainProjectsRoot, { withFileTypes: true });
+    const projects: Array<{ name: string; title: string; description: string; hasReadme: boolean; images: number }> = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const dir = path.join(brainProjectsRoot, entry.name);
+      const readmeName = await findProjectReadme(dir);
+      let title = entry.name.replace(/[_-]+/g, " ").trim();
+      let description = "";
+      if (readmeName) {
+        const text = await fs.readFile(path.join(dir, readmeName), "utf8").catch(() => "");
+        title = projectHeading(text, entry.name);
+        const plain = text
+          .replace(/```[\s\S]*?```/g, " ")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+          .replace(/^\s*#.*$/gm, " ")
+          .replace(/[*_`>#]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (plain) description = plain.slice(0, 200);
+      }
+      const images = await collectProjectImages(dir);
+      projects.push({ name: entry.name, title, description, hasReadme: Boolean(readmeName), images: images.length });
+    }
+    projects.sort((left, right) => left.title.localeCompare(right.title, "it"));
+    response.json({ projects });
+  } catch (error) { response.status(503).json({ error: error instanceof Error ? error.message : "Elenco progetti non disponibile." }); }
+});
+app.get("/api/brain/project", async (request, response) => {
+  const name = String(request.query.name ?? "");
+  const dir = await resolveBrainProject(name);
+  if (!dir) { response.status(404).json({ error: "Progetto non trovato." }); return; }
+  try {
+    const readmeName = await findProjectReadme(dir);
+    let readme = readmeName ? await fs.readFile(path.join(dir, readmeName), "utf8").catch(() => "") : "";
+    readme = readme.slice(0, 400_000);
+    const images = (await collectProjectImages(dir)).slice(0, 120).map(file => ({
+      path: file, name: path.basename(file),
+      url: `/api/brain/project-file?name=${encodeURIComponent(name)}&file=${encodeURIComponent(file)}`,
+    }));
+    const byPath = new Map(images.map(image => [image.path.replace(/^\.?\//, ""), image.url]));
+    const byName = new Map(images.map(image => [path.basename(image.path).toLowerCase(), image.url]));
+    const urlFor = (raw: string) => {
+      if (/^(?:https?:)?\/\//i.test(raw) || raw.startsWith("data:")) return raw;
+      const cleaned = raw.split(/[?#]/)[0].replace(/\\/g, "/").replace(/^\/+/, "").replace(/^\.\//, "");
+      return byPath.get(cleaned) ?? byName.get(path.basename(cleaned).toLowerCase()) ?? raw;
+    };
+    readme = readme
+      .replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g, (_match, alt: string, src: string) => `![${alt}](${urlFor(String(src))})`)
+      .replace(/<img\b[^>]*>/gi, tag => {
+        const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? "";
+        const alt = /\balt\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1] ?? "";
+        return src ? `![${alt}](${urlFor(src)})` : "";
+      })
+      // Il renderer non interpreta HTML grezzo: convertiamo i tag più comuni in
+      // Markdown e togliamo i contenitori, così anche README con <img>/<p> si vedono.
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_match, href: string, text: string) => `[${text.replace(/<[^>]+>/g, "").trim() || href}](${href})`)
+      .replace(/<\/?(?:strong|b)\b[^>]*>/gi, "**")
+      .replace(/<\/?(?:em|i)\b[^>]*>/gi, "*")
+      .replace(/<\/?(?:p|div|center|span|section|figure|h[1-6])\b[^>]*>/gi, "")
+      .replace(/\n{3,}/g, "\n\n");
+    response.json({ name, title: projectHeading(readme, name), readme, images });
+  } catch (error) { response.status(503).json({ error: error instanceof Error ? error.message : "Progetto non disponibile." }); }
+});
+app.get("/api/brain/project-file", async (request, response) => {
+  const name = String(request.query.name ?? "");
+  const file = String(request.query.file ?? "");
+  const dir = await resolveBrainProject(name);
+  if (!dir) { response.status(404).json({ error: "Progetto non trovato." }); return; }
+  const target = path.resolve(dir, file);
+  if (!target.startsWith(dir + path.sep)) { response.status(403).json({ error: "File non consentito." }); return; }
+  const mime = projectImageMime[path.extname(target).toLowerCase()];
+  if (!mime) { response.status(400).json({ error: "Tipo di file non supportato." }); return; }
+  try {
+    const stat = await fs.stat(target);
+    if (!stat.isFile()) { response.status(404).json({ error: "File non trovato." }); return; }
+    response.setHeader("Content-Type", mime);
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Cache-Control", "public, max-age=3600");
+    response.sendFile(target);
+  } catch { response.status(404).json({ error: "File non trovato." }); }
+});
+
 for (const action of ["index", "import"] as const) {
   app.post(`/api/brain/${action}`, async (request, response) => {
     const schema = action === "index" ? z.object({}).strict() : z.object({ url: z.string().url().max(500).refine((value) => /^https:\/\/github\.com\/[\w.-]+(?:\/[\w.-]+)?\/?$/.test(value), "Usa https://github.com/utente oppure https://github.com/utente/repository") }).strict();
@@ -1465,8 +1596,21 @@ app.get("/api/social", async (_request, response) => {
   catch (error) { response.status(500).json({ error: error instanceof Error ? error.message : "Elenco non disponibile." }); }
 });
 app.post("/api/social/sincronizza", (request, response) => { social.sincronizza(request.body ?? {}); response.json({ avviata: true }); });
+app.post("/api/social/importa", async (request, response) => {
+  try { response.json(await social.importa(request.body?.posts)); }
+  catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : "Importazione non riuscita." }); }
+});
+app.put("/api/social/sessione", async (request, response) => {
+  const parsed = z.object({ sessione: z.string().max(8192) }).safeParse(request.body);
+  if (!parsed.success) { response.status(400).json({ error: "ID sessione non valido." }); return; }
+  try { await social.impostaSessione(parsed.data.sessione); response.json({ ok: true }); }
+  catch (error) { response.status(500).json({ error: error instanceof Error ? error.message : "Salvataggio non riuscito." }); }
+});
 app.post("/api/social/:id/riassunto", async (request, response) => {
-  try { response.json(await social.rigenera(request.params.id)); }
+  const parsed = z.object({ caption: z.string().trim().max(4000), transcript: z.string().trim().max(12000) }).optional()
+    .safeParse(request.body?.caption !== undefined || request.body?.transcript !== undefined ? request.body : undefined);
+  if (!parsed.success) { response.status(400).json({ error: "Didascalia o trascrizione non valida." }); return; }
+  try { response.json(await social.rigenera(request.params.id, parsed.data)); }
   catch (error) { response.status(400).json({ error: error instanceof Error ? error.message : "Riassunto non riuscito." }); }
 });
 app.delete("/api/social/:id", async (request, response) => {
