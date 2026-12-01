@@ -2,7 +2,7 @@ import { directOfficeIntent, notCollectible } from "./office_requests";
 
 // Decide se un messaggio della chat principale è un'azione personale da eseguire
 // nell'ufficio (Mainboard). Restituisce il testo da inoltrare, oppure "" per la chat normale.
-const actionVerb = /\b(?:salv\w*|aggiung\w*|cataloga\w*|archivi\w*|registr\w*|inserisc\w*|segna\w*|rimuov\w*|elimin\w*|cancell\w*|modific\w*|aggiorn\w*|trova\w*|cerca\w*|mostra\w*|elenc\w*|quant[ieo]|quali)\b/iu;
+const actionVerb = /\b(?:fiss\w*|prenot\w*|salv\w*|aggiung\w*|cataloga\w*|archivi\w*|registr\w*|inserisc\w*|segna\w*|rimuov\w*|elimin\w*|cancell\w*|modific\w*|aggiorn\w*|trova\w*|cerca\w*|mostra\w*|elenc\w*|quant[ieo]|quali)\b/iu;
 const personalObject = /\b(?:collezion\w*|cart[ae]|abbonament\w*|appuntament\w*|not[ae]|film|scadenz\w*|acquist\w*|garanzi\w*|document\w*|passaport\w*|patente|bollett\w*|mainboard|ufficio|archivio|segretari[oa])\b/iu;
 const documentInBoard = /\bdocument\w*\b.*\b(?:mainboard|ufficio|archivio|segretari[oa])\b|\b(?:mainboard|ufficio|archivio)\b.*\bdocument\w*\b/iu;
 const url = /https?:\/\/[^\s<>"`]+/giu;
@@ -28,8 +28,10 @@ export function chatOfficeText(text: string, today: string): string {
   if (/^(?:traduci|scrivi\w*|riscrivi|correggi|parafrasa|spiega\w*|racconta\w*|inventa\w*|come\s+(?:faccio|si)|cosa\s+significa)\b/iu.test(value)) return "";
   if (directOfficeIntent(value, false, today)) return value;
   if (documentInBoard.test(value) && actionVerb.test(value)) return value;
-  if (actionVerb.test(value) && personalObject.test(value) && /\b(?:mi[aeo]?|miei|mie|ho|collezion\w*|mainboard|ufficio|archivio)\b|^(?:salv|aggiung|cataloga|registr|segna|inserisc|cerca|trova|mostra|elenc|elimin|rimuov|cancell|modific|aggiorn|sposta|rinomin|togli)/iu.test(value)) return value;
+  if (actionVerb.test(value) && personalObject.test(value) && /\b(?:mi[aeo]?|miei|mie|ho|collezion\w*|mainboard|ufficio|archivio)\b|^(?:fiss|prenot|salv|aggiung|cataloga|registr|segna|inserisc|cerca|trova|mostra|elenc|elimin|rimuov|cancell|modific|aggiorn|sposta|rinomin|togli)/iu.test(value)) return value;
   if (memo.test(value) && !codeRequest.test(value)) return value;
+  // "prenota barbiere sabato alle 10", "fissa meccanico domani alle 9": appuntamento anche senza la parola.
+  if (/^(?:fiss|prenot)\w*\b/iu.test(value) && /\b(?:alle\s+\d|oggi|domani|dopodomani|luned|marted|mercoled|gioved|venerd|sabato|domenica|\d{1,2}[/.-]\d{1,2})/iu.test(value)) return value;
   // "crea la collezione Vinili", "rinomina la collezione…"
   if (/^(?:crea|rinomina|elimina|svuota)\w*\s+(?:la\s+|una\s+)?(?:nuova\s+)?collezione\b/iu.test(value)) return value;
   // Frase senza verbo che descrive una voce: "abbonamento annuale Amazon Prime 49,90 rinnovo 15 marzo".

@@ -102,6 +102,15 @@ export function PersonalBoard({ models, startInChat, backgroundImages = [], back
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [tab, setTab] = useState<Tab>(() => linkedTab(new URLSearchParams(location.search)));
+  const [projectCount, setProjectCount] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/brain/projects", { signal: controller.signal, cache: "no-store" })
+      .then(response => response.ok ? response.json() as Promise<{ projects: unknown[] }> : null)
+      .then(data => { if (data) setProjectCount(data.projects.length); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [focusId, setFocusId] = useState(() => new URLSearchParams(location.search).get("entry") ?? "");
   const [query, setQuery] = useState(() => new URLSearchParams(location.search).get("q") ?? "");
   const [selection, setSelection] = useState(() => collectionSelection(new URLSearchParams(location.search)));
@@ -460,7 +469,7 @@ export function PersonalBoard({ models, startInChat, backgroundImages = [], back
       <button type="button" aria-label="Scorri sezioni a sinistra" onClick={() => nav.current?.scrollBy({ left: -220, behavior: "smooth" })}><ChevronLeft size={15} /></button>
       <div className="office-tabs" ref={nav}>
         {archives.map(({ kind, title, icon: Icon }) => {
-          const count = entries.filter(entry => entry.kind === kind).length;
+          const count = kind === "github" ? projectCount : entries.filter(entry => entry.kind === kind).length;
           return <button type="button" key={kind} aria-pressed={!chatOpen && tab === kind} onClick={() => selectTab(kind)}><Icon size={14} /> {title} <b title="Totale voci">{count}</b></button>;
         })}
       </div>
@@ -664,5 +673,5 @@ function Calendar({ month, today, selected, items, onDay, onMonth }: { month: st
       const detail = [appointmentsCount && `${appointmentsCount} appuntamenti`, renewalsCount && `${renewalsCount} rinnovi`].filter(Boolean).join(" · ");
       return <button key={value} className={value === today ? "office-today" : ""} aria-pressed={value === selected} aria-label={`${dateLabel(value)}${detail ? ` · ${detail}` : ""}`} onClick={() => onDay(value === selected ? "" : value)}>{offset + 1}{count > 0 && <b>{count}</b>}</button>;
     })}
-  </div>{selected && <button onClick={() => onDay("")}>Mostra tutto il mese</button>}</div>;
+  </div></div>;
 }

@@ -363,12 +363,12 @@ export function groupEmbeddings(input: GroupInput, method: GroupMethod): GroupMo
   const nearestPoint = (vector: number[]) => { const v = unit(vector); let best = 0; rows.forEach((row, i) => { if (dot(row, v) > dot(rows[best], v)) best = i; }); return best; };
   const clusterModel = (result: EmbeddingGroups): GroupModel => ({ result, place: vector => { const label = result.labels[nearestPoint(vector)]; return label >= 0 ? result.names[label] : undefined; } });
   const clusterMetrics = (labels: number[]): GroupMetric[] => [
-    { label: "Gruppi trovati", value: String(new Set(labels.filter(l => l >= 0)).size), hint: "Quanti gruppi ha formato l'algoritmo da solo." },
-    { label: "Silhouette", value: silhouette(rows, labels).toFixed(2), hint: "Da -1 a 1: vicino a 1 gruppi compatti e ben separati, vicino a 0 gruppi che si toccano." },
-    { label: "Purezza rispetto ai capitoli", value: percent(purity(labels, truth.labels)), hint: "Quanti estratti stanno in un gruppo dominato dal loro capitolo vero." },
+    { label: "Gruppi", value: String(new Set(labels.filter(l => l >= 0)).size), hint: "Quanti gruppi ha formato l'algoritmo da solo." },
+    { label: "Silh.", value: silhouette(rows, labels).toFixed(2), hint: "Da -1 a 1: vicino a 1 gruppi compatti e ben separati, vicino a 0 gruppi che si toccano." },
+    { label: "Purezza", value: percent(purity(labels, truth.labels)), hint: "Quanti estratti stanno in un gruppo dominato dal loro capitolo vero." },
   ];
 
-  if (method === "chapter") return clusterModel({ method, kind: "label", title: "Capitolo vero", names: truth.names, labels: truth.labels, metrics: [{ label: "Estratti con capitolo", value: `${labeled} su ${rows.length}`, hint: "Gli altri (indice, titolo) non hanno un numero di capitolo." }, { label: "Silhouette dei capitoli", value: silhouette(rows, truth.labels).toFixed(2), hint: "Quanto i capitoli sono già separati nello spazio degli embedding." }], note: "" });
+  if (method === "chapter") return clusterModel({ method, kind: "label", title: "Capitolo vero", names: truth.names, labels: truth.labels, metrics: [{ label: "Con cap.", value: `${labeled} su ${rows.length}`, hint: "Gli altri (indice, titolo) non hanno un numero di capitolo." }, { label: "Silh. cap.", value: silhouette(rows, truth.labels).toFixed(2), hint: "Quanto i capitoli sono già separati nello spazio degli embedding." }], note: "" });
   if (method === "file") { const files = encode(input.paths.map(fileName)); return clusterModel({ method, kind: "label", title: "File", ...files, metrics: [{ label: "File", value: String(files.names.length), hint: "Documenti indicizzati nel Brain." }], note: "Un colore per ogni documento dell'archivio." }); }
 
   const k = Math.max(2, truth.names.length || 6);
@@ -399,7 +399,7 @@ export function groupEmbeddings(input: GroupInput, method: GroupMethod): GroupMo
         metrics: [
           { label: "Temi", value: String(c), hint: "Scelti in automatico dal numero di estratti; il nome sono le 3 parole più tipiche del tema." },
           { label: "Nettezza", value: partitionCoefficient(u).toFixed(2), hint: `Da ${(1 / c).toFixed(2)} (tutto uguale a tutto) a 1 (ogni estratto in un solo tema).` },
-          { label: "Estratti ponte", value: `${bridges} (${percent(bridges / rows.length)})`, hint: "Almeno il 25% in un secondo tema: collegano due argomenti. Anello tratteggiato = colore del secondo tema." },
+          { label: "Ponti", value: `${bridges} (${percent(bridges / rows.length)})`, hint: "Almeno il 25% in un secondo tema: collegano due argomenti. Anello tratteggiato = colore del secondo tema." },
         ],
         note: `Ogni estratto appartiene a tutti i temi con un grado. Colore = tema principale, trasparenza = quanto è sicuro. m = ${m.toLocaleString("it")} scelto in automatico.`,
       },
@@ -422,9 +422,9 @@ export function groupEmbeddings(input: GroupInput, method: GroupMethod): GroupMo
       wrong: predicted.map((p, i) => truth.labels[i] >= 0 && p !== truth.labels[i]),
       truth: truth.labels,
       metrics: [
-        { label: "Accuratezza (5 fold)", value: percent(accuracy), hint: "Estratti a cui il modello ha dato il capitolo giusto senza averli visti in addestramento." },
-        { label: "F1 medio per capitolo", value: percent(macroF1(scored.map(x => x.p), scored.map(x => x.t), truth.names.length)), hint: "Media tra i capitoli: non si alza indovinando solo il capitolo più grande." },
-        { label: "Riferimento: sempre il capitolo più grande", value: percent(Math.max(...counts) / scored.length), hint: "Un modello utile deve stare sopra questo valore." },
+        { label: "Accur.", value: percent(accuracy), hint: "Estratti a cui il modello ha dato il capitolo giusto senza averli visti in addestramento." },
+        { label: "F1", value: percent(macroF1(scored.map(x => x.p), scored.map(x => x.t), truth.names.length)), hint: "Media tra i capitoli: non si alza indovinando solo il capitolo più grande." },
+        { label: "Base", value: percent(Math.max(...counts) / scored.length), hint: "Un modello utile deve stare sopra questo valore." },
       ],
       note: `${spec.note} Gli anelli segnano gli errori: il colore dell'anello è il capitolo vero.`,
     },

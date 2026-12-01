@@ -265,7 +265,7 @@ export function createOffice(file: string, timeZone: string, tools: Tools) {
           if (item.kind === "appointment") return [item.day, item.time, item.title].filter(Boolean).join(" · ");
           if (item.kind === "subscription") return [item.title, item.renewal && `rinnovo ${item.renewal}`, item.amount != null && `${item.amount} ${item.currency ?? "(valuta non specificata)"}`].filter(Boolean).join(" · ");
           if (item.kind === "card") return cardLabel(item);
-          return [item.title, "deadline" in item && item.deadline, "ref" in item && item.ref, item.kind === "note" && item.notes?.slice(0, 300)].filter(Boolean).join(" · ");
+          return [item.title, "deadline" in item && item.deadline, "ref" in item && item.ref].filter(Boolean).join(" · ");
         });
         const kind = intent.kind ?? (items.length === 1 ? items[0].kind : undefined);
         const link = kind ? view(kind, intent.query && items.length === 1 ? items[0].id : undefined) : undefined;

@@ -45,3 +45,10 @@
   .system-details dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .system-details dd + dt { margin-top: 4px; }
 }
+.system-actions h3 { margin:0 0 9px; }
+.system-actions > div { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.system-actions button { display:flex; align-items:center; justify-content:center; gap:6px; min-height:34px; padding:0 10px; border:1px solid var(--line); border-radius:8px; color:inherit; background:transparent; font:inherit; font-size:12px; font-weight:700; cursor:pointer; }
+.system-actions button:hover:not(:disabled) { background:var(--lime-soft); }
+.system-actions button:disabled { opacity:.5; cursor:default; }
+.system-actions small { display:block; margin-top:8px; color:var(--muted); }
+@media(max-width:600px) { .system-actions button { font-size:11px; padding:0 6px; gap:4px; } }

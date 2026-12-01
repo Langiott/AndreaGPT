@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ExternalLink, Import, Pencil, RefreshCw, Save, Trash2, Undo2, Wand2 } from "lucide-react";
+import QRCode from "qrcode";
+import { ExternalLink, Import, Pencil, QrCode, RefreshCw, Save, Trash2, Undo2, Wand2 } from "lucide-react";
 import { instagramImportLimit, type InstagramImportPost, type InstagramSelection } from "../../backend/social/instagram_import";
 import { InstagramImportPanel, type InstagramImportResult } from "./InstagramImportPanel";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { userErrorMessage } from "../utils/errors";
 
+const INSTAGRAM_URL = "https://www.instagram.com/andrea_langiotti/";
 type Fonte = "saved" | "liked";
 interface Post { id: string; url: string; author: string; caption: string; takenAt?: string; activityAt?: string; fromExport?: true; sources: Fonte[]; images: string[]; transcript?: string; summary?: string; error?: string }
 type Passo = "lista" | "media" | "trascrizione" | "riassunto" | "salvataggio" | "";
@@ -45,6 +47,8 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [content, setContent] = useState<{ id: string; caption: string; transcript: string }>();
+  const [qr, setQr] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
 
   const ricarica = useCallback(async () => {
     try { const result = await api<{ posts: Post[]; stato: Stato }>("/api/social"); setPosts(result.posts); setStato(result.stato); }
@@ -86,6 +90,8 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
   });
   const elimina = (post: Post) => esegui(post.id, () => api(`/api/social/${post.id}`, { method: "DELETE" }));
 
+  const apriQr = () => void QRCode.toDataURL(INSTAGRAM_URL, { width: 640, margin: 2 }).then(src => { setQr(src); setQrOpen(true); }).catch(() => setError("QR non generato."));
+
   const visibili = posts.filter(post => inTab(post, tab));
   const conteggio = (key: Tab) => posts.filter(post => inTab(post, key)).length;
   const importMax = Math.min(instagramImportLimit, Math.max(1, Math.floor(Number(limite) || stato?.limite || 30)));
@@ -94,36 +100,45 @@ export function SocialPanel({ onStart }: { onStart: () => void }) {
     <button type="button" className="social-sync" onClick={sincronizza} disabled={!!busy || mostraSessione || !stato?.sessione || stato.running}>
       <RefreshCw size={15} className={stato?.running ? "spin" : undefined} /> Sincronizza
     </button>
-    {stato?.importAvailable && <button type="button" className="social-sync" disabled={!!busy || stato.running} aria-expanded={importOpen} onClick={() => setImportOpen(current => !current)}><Import size={15} /> Importa da Instagram</button>}
+    <button type="button" className="social-sync" aria-label="QR Instagram" title="QR Instagram" onClick={apriQr}><QrCode size={15} /></button>
+    {stato?.importAvailable && <button type="button" className="social-sync" disabled={!!busy || stato.running} aria-expanded={importOpen} aria-label="Importa da Instagram" title="Importa da Instagram" onClick={() => setImportOpen(current => !current)}><Import size={15} /><span className="social-import-label"> Importa da Instagram</span></button>}
   </div>;
 
   return (
     <div className="social-panel">
       {headerActions ? createPortal(toolbar, headerActions) : toolbar}
+      {qrOpen && qr && createPortal(<div className="social-qr" role="dialog" aria-label="QR Instagram" onClick={() => setQrOpen(false)}>
+        <div onClick={event => event.stopPropagation()}>
+          <img src={qr} alt="QR del mio account Instagram" />
+          <b>@andrea_langiotti</b>
+          <div><button type="button" onClick={() => setQrOpen(false)}>Chiudi</button></div>
+        </div>
+      </div>, document.body)}
       <div className="social-bar">
         <div className="cand-status">
-          {stato && <span className={stato.sessione && !stato.authRequired ? "ok" : undefined}>{!stato.sessione ? "ID_SESSION non configurato" : stato.authRequired ? "Accesso da rinnovare" : stato.utente ? `@${stato.utente}` : "Sessione configurata"}</span>}
+          {stato && <span className={stato.sessione && !stato.authRequired ? "ok" : undefined}>{!stato.sessione ? "Non configurato" : stato.authRequired ? "Accesso da rinnovare" : stato.utente ? `@${stato.utente}` : "Sessione configurata"}</span>}
           <a className="social-instagram-link" href="https://www.instagram.com/" target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Apri Instagram</a>
+          <button type="button" className="social-qr-tasto" onClick={apriQr}><QrCode size={14} /> QR Instagram</button>
           {stato?.ultimo && <span>Ultimo {new Date(stato.ultimo).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>}
+        </div>
+        <div className="social-sessione">
+          <label className="social-sessione-label" htmlFor={mostraSessione ? "social-sessione-input" : undefined}>ID_SESSION</label>
+          {!mostraSessione ? <>
+            {stato?.sessione && <span className="social-key" title={`ID_SESSION ${stato.sessioneSorgente === "env" ? "da .env — salvalo nell'app" : "salvato nell'app"}`}><span aria-hidden="true">••••••••••••</span>{stato.sessioneFine}</span>}
+            {stato?.sessioneSorgente === "env" && <span className="social-sessione-note">da .env</span>}
+            <button type="button" disabled={!stato || !!busy || stato.running} onClick={() => setSessioneDraft("")} aria-label="Modifica ID_SESSION" title="Modifica ID_SESSION"><Pencil size={13} /></button>
+          </> : <form className="social-sessione-form" onSubmit={event => { event.preventDefault(); void salvaSessione(); }}>
+            <input id="social-sessione-input" type="password" autoComplete="off" spellCheck={false} value={sessioneDraft ?? ""} placeholder={stato?.sessione ? "Incolla il cookie sessionid (vuoto per rimuovere)" : "Incolla il valore di sessionid"} disabled={!!busy || stato?.running} onChange={event => setSessioneDraft(event.target.value)} />
+            <button type="submit" className="go" disabled={!!busy || stato?.running || (!stato?.sessione && !sessioneDraft?.trim())}>
+              {sessioneDraft?.trim() || !stato?.sessione ? <Save size={14} aria-label="Salva e sincronizza" /> : "Rimuovi ID_SESSION"}
+            </button>
+            {stato?.sessione && <button type="button" onClick={() => setSessioneDraft(undefined)} disabled={!!busy} aria-label="Annulla modifiche" title="Annulla"><Undo2 size={13} /></button>}
+          </form>}
         </div>
         <div className="cand-actions social-opzioni">
           {SCELTE.map(item => <label key={item.key} className="social-check"><input type="radio" name="social-fonti" checked={scelta === item.key} disabled={!!busy || stato?.running} onChange={() => scegli(item.key)} />{item.label}</label>)}
           <label className="social-check">Max<input type="text" inputMode="numeric" className="social-max" value={limite} placeholder={String(stato?.limite ?? 30)} disabled={!!busy || stato?.running} onChange={event => cambiaLimite(event.target.value)} /></label>
         </div>
-      </div>
-      <div className="social-sessione">
-        <label className="social-sessione-label" htmlFor={mostraSessione ? "social-sessione-input" : undefined}>ID_SESSION</label>
-        {!mostraSessione ? <>
-          {stato?.sessione && <span className="social-key" title={`ID_SESSION ${stato.sessioneSorgente === "env" ? "da .env — salvalo nell'app" : "salvato nell'app"}`}><span aria-hidden="true">••••••••••••</span>{stato.sessioneFine}</span>}
-          {stato?.sessioneSorgente === "env" && <span className="social-sessione-note">da .env</span>}
-          <button type="button" disabled={!stato || !!busy || stato.running} onClick={() => setSessioneDraft("")} aria-label="Modifica ID_SESSION" title="Modifica ID_SESSION"><Pencil size={13} /></button>
-        </> : <form className="social-sessione-form" onSubmit={event => { event.preventDefault(); void salvaSessione(); }}>
-          <input id="social-sessione-input" type="password" autoComplete="off" spellCheck={false} value={sessioneDraft ?? ""} placeholder={stato?.sessione ? "Incolla il cookie sessionid (vuoto per rimuovere)" : "Incolla il valore di sessionid"} disabled={!!busy || stato?.running} onChange={event => setSessioneDraft(event.target.value)} />
-          <button type="submit" className="go" disabled={!!busy || stato?.running || (!stato?.sessione && !sessioneDraft?.trim())}>
-            <Save size={13} /> {sessioneDraft?.trim() || !stato?.sessione ? "Salva e sincronizza" : "Rimuovi ID_SESSION"}
-          </button>
-          {stato?.sessione && <button type="button" onClick={() => setSessioneDraft(undefined)} disabled={!!busy} aria-label="Annulla modifiche" title="Annulla"><Undo2 size={13} /></button>}
-        </form>}
       </div>
       {stato?.importAvailable && importOpen && <InstagramImportPanel selection={scelta} max={importMax} disabled={!!busy || stato.running} onImport={importa} />}
       {stato?.running && <Avanzamento stato={stato} />}

@@ -110,7 +110,8 @@ function cleanTitle(value: string) {
 }
 
 const months = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
-const datePattern = `(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.]\\d{1,2}(?:[/.]\\d{2,4})?|\\d{1,2}\\s+(?:${months.join("|")})(?:\\s+\\d{4})?|oggi|domani|dopodomani|\\d{1,2})`;
+const datePattern = `(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.]\\d{1,2}(?:[/.]\\d{2,4})?|\\d{1,2}\\s+(?:${months.join("|")})(?:\\s+\\d{4})?|oggi|domani|dopodomani|(?:(?:questo|questa|prossimo|prossima)\\s+)?(?:luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica)|\\d{1,2})`;
+const weekdays = ["domenica", "lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato"];
 const clockPattern = /\b(?:alle\s+(?:ore\s+)?|ore\s+)(\d{1,2})(?:(?:\s*[:.]\s*|\s+e\s+)(\d{2}))?\b/iu;
 
 function officeDate(value: string, today: string) {
@@ -118,6 +119,12 @@ function officeDate(value: string, today: string) {
   const day = new Date(`${today}T12:00:00Z`);
   if (["oggi", "domani", "dopodomani"].includes(normalized)) {
     day.setUTCDate(day.getUTCDate() + ["oggi", "domani", "dopodomani"].indexOf(normalized));
+    return day.toISOString().slice(0, 10);
+  }
+  // "sabato", "prossimo venerdì": il prossimo giorno con quel nome (lo stesso giorno di oggi = fra una settimana).
+  const weekday = weekdays.indexOf(normalized.replace(/^(?:questo|questa|prossimo|prossima)\s+/u, ""));
+  if (weekday >= 0) {
+    day.setUTCDate(day.getUTCDate() + ((weekday - day.getUTCDay() + 7) % 7 || 7));
     return day.toISOString().slice(0, 10);
   }
   let [year, month, date] = today.split("-").map(Number);
@@ -155,11 +162,13 @@ function explicitEntry(text: string, today: string): Intent | undefined {
   if (appended) return { action: "edit", kind: "note", title: cleanTitle(appended[1]), changes: {}, appendNotes: appended[2].trim() };
   const note = /^aggiungi\w*\s+(?:una\s+)?nota\s+con\s+scritto\s*[:,]?\s*(.+)$/isu.exec(text);
   if (note) return { action: "add", entry: { kind: "note", title: note[1].trim().split(/\s+/).slice(0, 6).join(" ").slice(0, 100), notes: note[1].trim() } };
-  const appointment = /^(?:fissa\w*|segna\w*|aggiung\w*|registra\w*)\s+(?:un\s+)?appuntamento\s+(.+)$/isu.exec(text);
+  // "fissa un appuntamento dentista domani alle 9", ma anche senza la parola: "prenota barbiere sabato alle 10".
+  const appointment = /^(?:fissa\w*|segna\w*|aggiung\w*|registra\w*|prenota\w*)\s+(?:un\s+)?appuntamento\s+(.+)$/isu.exec(text)
+    ?? /^(?:fissa\w*|segna\w*|prenota\w*)\s+(?!che\b|di\b)(.+)$/isu.exec(text);
   if (appointment) {
     const clock = clockPattern.exec(appointment[1]);
     const withoutClock = appointment[1].replace(clockPattern, "").trim().replace(/[.!?]+$/u, "");
-    const titleFirst = new RegExp(`^(.+?)\\s+(?:il|per)\\s+(${datePattern})$`, "iu").exec(withoutClock);
+    const titleFirst = new RegExp(`^(.+?)\\s+(?:il|per|di)?\\s*(${datePattern})$`, "iu").exec(withoutClock);
     const dateFirst = new RegExp(`^(?:per\\s+|il\\s+)?(${datePattern})\\s+(.+)$`, "iu").exec(withoutClock);
     const date = titleFirst?.[2] ?? dateFirst?.[1];
     const title = cleanTitle((titleFirst?.[1] ?? dateFirst?.[2] ?? "").replace(/^(?:con|per)\s+(?:(?:il|lo|la|un|una)\s+)?/iu, ""));

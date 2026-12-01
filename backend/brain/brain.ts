@@ -485,6 +485,7 @@ export function createBrain(options: BrainOptions = {}) {
   }))).catch(() => undefined);
   const ollama = new URL(localOllamaUrl(options.ollamaUrl ?? process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434"));
   let indexing = false;
+  let cancelIndexing = false;
   let importing = false;
   let progress: BrainStatus["progress"];
   let turboBuilding = false;
@@ -956,6 +957,7 @@ export function createBrain(options: BrainOptions = {}) {
     if (decoded.reduce((sum, file) => sum + file.buffer.length, 0) > preset.totalMiB * 1024 * 1024) throw new Error(`Massimo ${preset.totalMiB} MiB per caricamento.`);
     if (indexing || importing) throw new Error("Operazione brain gia in corso.");
     indexing = true;
+    cancelIndexing = false;
     let lock: fs.FileHandle | undefined;
     const lockPath = path.join(dataDir, "index.lock");
     const temporary = path.join(dataDir, `index-${randomUUID()}.tmp`);
@@ -1064,6 +1066,7 @@ export function createBrain(options: BrainOptions = {}) {
       }
       // Embedding failures abort the entire transaction, rather than losing a usable index.
       for (let offset = 0; offset < pending.length; offset += BATCH_SIZE) {
+        if (cancelIndexing) throw new Error("Indicizzazione fermata: resta l'indice precedente.");
         progress = { phase: "embedding", completed: offset, total: pending.length };
         const batch = pending.slice(offset, offset + BATCH_SIZE);
         const vectors = await embed(batch.map(chunk => `search_document: Percorso: ${chunk.path}\n${chunk.section ? `Sezione: ${chunk.section}\n` : ""}${chunk.text}`));
@@ -1493,6 +1496,7 @@ export function createBrain(options: BrainOptions = {}) {
   }
 
   return { warmUp, getBrainStatus, getBrainDocument, saveBrainDocument, diagnose, getBrainGraph, getEmbeddingMap, explainQuery, deleteBrainSource, assessSemanticSupport, indexBrain, searchBrain, suggestCorrection, importBrainRepository, rebuildTurboIndex, recordBrainFeedback,
+    stopIndexing: () => { if (!indexing) return false; cancelIndexing = true; return true; },
     close: () => { turboWorker?.close(); rerankWorker?.close(); store.close(); } };
 }
 

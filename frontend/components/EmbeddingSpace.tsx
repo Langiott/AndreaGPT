@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { ArrowLeft, Maximize2, Minimize2, Pause, Play, RotateCcw, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Pause, Play, RotateCcw, Search, X } from "lucide-react";
 import { ellipsoid, ellipsoidRings, spreadStats, type FileSum } from "../utils/embedding_selection";
 
 interface MapPoint { path: string; section: string; lines: string; preview: string; position: number[] }
@@ -46,7 +46,7 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const windowRef = useRef<HTMLElement>(null);
   const view = useRef({ yaw: 0.6, pitch: -0.35, zoom: 1 });
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; start: { x: number; y: number } } | null>(null);
   const screen = useRef<Screen[]>([]);
   const [pinned, setPinned] = useState<number | null>(null);
   const hoverRef = useRef<number | null>(null);
@@ -88,7 +88,6 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
       .sort((a, b) => (a.label < 0 ? 1 : 0) - (b.label < 0 ? 1 : 0) || (groups.kind === "cluster" ? b.count - a.count : a.label - b.label));
   }, [data]);
   // Capitoli noti: dai gruppi con etichette di capitolo (vista Capitolo o classificatori).
-  const chapters = data?.groups && (data.groups.method === "chapter" || data.groups.kind === "classifier") ? data.groups.names.length : 0;
   const nearest = useMemo(() => new Set(data?.query?.nearest.map(item => item.index) ?? []), [data]);
   // Statistiche esatte sulle 768 dimensioni; ellissoide sui punti 3D (assi PCA fissi su tutto l'archivio).
   const selection = useMemo(() => {
@@ -162,40 +161,47 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
     return () => cancelAnimationFrame(frame);
   }, [data, nearest, spinning, excluded, selection, showSpread, showRings]);
 
+  /** Punto più vicino al puntatore; col dito l'area è più larga. */
+  function pick(event: PointerEvent<HTMLCanvasElement>) {
+    const box = event.currentTarget.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
+    let best: number | null = null, bestDistance = event.pointerType === "mouse" ? 64 : 26 ** 2;
+    for (const point of screen.current) { const distance = (point.x - x) ** 2 + (point.y - y) ** 2; if (distance < bestDistance) { best = point.index; bestDistance = distance; } }
+    return best;
+  }
+
   function pointerMove(event: PointerEvent<HTMLCanvasElement>) {
     if (drag.current) {
       view.current.yaw += (event.clientX - drag.current.x) * 0.008;
       view.current.pitch = Math.max(-1.5, Math.min(1.5, view.current.pitch + (event.clientY - drag.current.y) * 0.008));
-      if (event.clientX !== drag.current.x || event.clientY !== drag.current.y) dragMoved.current = true;
-      drag.current = { x: event.clientX, y: event.clientY }; return;
+      if (Math.abs(event.clientX - drag.current.start.x) + Math.abs(event.clientY - drag.current.start.y) > 8) dragMoved.current = true;
+      if (!dragMoved.current) return;
+      drag.current = { ...drag.current, x: event.clientX, y: event.clientY }; return;
     }
-    const box = event.currentTarget.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
-    let best: number | null = null, bestDistance = 64;
-    for (const point of screen.current) { const distance = (point.x - x) ** 2 + (point.y - y) ** 2; if (distance < bestDistance) { best = point.index; bestDistance = distance; } }
-    setHover(best);
+    if (event.pointerType === "mouse") setHover(pick(event));
   }
 
   /** Clic su un punto: lo fissa; clic sullo stesso punto o sul vuoto: lo libera. Un trascinamento non conta come clic. */
-  function pointerUp() {
+  function pointerUp(event: PointerEvent<HTMLCanvasElement>) {
     drag.current = null;
     if (dragMoved.current) { dragMoved.current = false; return; }
-    setPinned(current => hover === null || hover === current ? null : hover);
+    const hit = pick(event);
+    setPinned(current => hit === null || hit === current ? null : hit);
   }
 
   const shown = pinned ?? hover;
   const point = shown !== null ? data?.points[shown] : undefined;
   const back = () => { if (standalone) window.close(); else { window.dispatchEvent(new Event("andreagpt-brain-back")); onClose?.(); } };
   const close = () => standalone ? window.close() : onClose?.();
-  return <div className={standalone ? "micelio-standalone" : "micelio-backdrop"}><section ref={windowRef} className="micelio-window">
+  return <div className={standalone ? "micelio-standalone" : "micelio-backdrop"}><section ref={windowRef} className="micelio-window espace-window">
     <header>
-      <button className="micelio-back" onClick={back} title="Torna all’archivio Brain" aria-label="Torna all’archivio Brain"><ArrowLeft size={17} /></button>
-      <div><strong>EmbeddingSpace</strong></div>
+      <button className="micelio-back" onClick={back} title="Torna all’archivio Brain" aria-label="Torna all’archivio Brain"><ChevronLeft size={18} /></button>
+      <div className="espace-title"><strong>Vettore3d</strong></div>
       <div className="micelio-header-actions">
         <select className="espace-method" value={method} onChange={event => { setMethod(event.target.value); void load(data?.query?.text ?? "", event.target.value); }} title="Raggruppa per" aria-label="Raggruppa per">
           {METHODS.map(section => <optgroup key={section.group} label={section.group}>{section.items.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</optgroup>)}
         </select>
         <form className="espace-search" onSubmit={event => { event.preventDefault(); void load(query); }}><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Domanda da proiettare…" maxLength={600} /><button type="submit" title="Proietta la domanda"><Search size={16} /></button></form>
-        <button onClick={() => setSpinning(value => !value)} title={spinning ? "Ferma rotazione" : "Avvia rotazione"}>{spinning ? <Pause size={16} /> : <Play size={16} />}</button>
+        <button className="espace-spin" onClick={() => setSpinning(value => !value)} title={spinning ? "Ferma rotazione" : "Avvia rotazione"}>{spinning ? <Pause size={16} /> : <Play size={16} />}</button>
         <button onClick={() => { view.current = { yaw: 0.6, pitch: -0.35, zoom: 1 }; }} title="Vista iniziale"><RotateCcw size={16} /></button>
         <button onClick={toggleFullscreen} title={fullscreen ? "Esci da schermo intero" : "Schermo intero"} aria-label={fullscreen ? "Esci da schermo intero" : "Schermo intero"}>{fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
         <button className="micelio-close" onClick={close} title="Chiudi" aria-label="Chiudi"><X size={17} /></button>
@@ -205,10 +211,10 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
       <div className="micelio-canvas espace-canvas">
         {loading && <div className="micelio-empty">Calcolo della proiezione…</div>}
         {error && <div className="micelio-empty error-banner">{error}</div>}
-        <canvas ref={canvasRef} onPointerDown={event => { drag.current = { x: event.clientX, y: event.clientY }; dragMoved.current = false; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerUp={pointerUp} onPointerMove={pointerMove} onPointerLeave={() => setHover(null)} onWheel={event => { view.current.zoom = Math.max(0.4, Math.min(6, view.current.zoom * (event.deltaY > 0 ? 0.9 : 1.1))); }} />
+        <canvas ref={canvasRef} onPointerDown={event => { drag.current = { x: event.clientX, y: event.clientY, start: { x: event.clientX, y: event.clientY } }; dragMoved.current = false; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerUp={pointerUp} onPointerMove={pointerMove} onPointerLeave={() => setHover(null)} onWheel={event => { view.current.zoom = Math.max(0.4, Math.min(6, view.current.zoom * (event.deltaY > 0 ? 0.9 : 1.1))); }} />
         {point && shown !== null && <div className={`espace-tooltip${pinned !== null ? " is-pinned" : ""}`}>
           {pinned !== null && <button type="button" className="espace-tooltip-close" onClick={() => setPinned(null)} aria-label="Deseleziona il punto" title="Deseleziona"><X size={14} /></button>}
-          <b>{point.path}:{point.lines}</b>{point.section && <span>{point.section}</span>}
+          <b className="espace-tip-full">{point.path}:{point.lines}</b><b className="espace-tip-short">{fileName(point.path)} · righe {point.lines}</b>{point.section && <span>{point.section}</span>}
           {data?.groups && data.groups.kind !== "label" && <span>{data.groups.kind === "classifier" ? "Previsto" : data.groups.strength ? "Tema" : "Gruppo"}: {data.groups.names[data.groups.labels[shown]] ?? "—"}{data.groups.strength && ` ${percent(data.groups.strength[shown])}`}</span>}
           {(data?.groups?.second?.[shown] ?? -1) >= 0 && <span>Anche: {data!.groups!.names[data!.groups!.second![shown]]} {percent(data!.groups!.secondStrength![shown])} (ponte)</span>}
           {data?.groups?.wrong?.[shown] && <span>Vero: {data.groups.names[data.groups.truth?.[shown] ?? -1]} (errore)</span>}
@@ -216,25 +222,19 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
       </div>
       <aside className="espace-side">
         {data && <>
-          <details className="espace-panel" open>
-            <summary>Riepilogo</summary>
-            <dl className="espace-stats espace-stats-row">
-              <div title="Lunghezza di ogni vettore di embedding"><dt>Dimensioni</dt><dd>{data.dimension}</dd></div>
-              <div title={data.shown < data.total ? "Estratti mostrati sul totale indicizzato" : "Estratti (chunk) indicizzati"}><dt>Chunk</dt><dd>{data.shown < data.total ? `${data.shown} / ${data.total}` : data.total}</dd></div>
-              <div title="Assi principali usati per la vista 3D"><dt>Componenti PCA</dt><dd>{data.explained.length}</dd></div>
-              {chapters > 0 && <div title="Capitoli riconosciuti negli estratti"><dt>Capitoli</dt><dd>{chapters}</dd></div>}
-            </dl>
-            <ul className="espace-variance" title={`Varianza delle ${data.dimension} dimensioni conservata da ogni componente`}>
-              {data.explained.map((value, i) => <li key={i}><span>PC{i + 1}</span><i><b style={{ width: percent(value) }} /></i><span>{percent(value)}</span></li>)}
-              <li className="espace-variance-total"><span>3D</span><i><b style={{ width: percent(data.explained.reduce((sum, value) => sum + value, 0)) }} /></i><span>{percent(data.explained.reduce((sum, value) => sum + value, 0))}</span></li>
-            </ul>
-          </details>
+          <div className="espace-summary" title={`${data.dimension} dimensioni · ${data.shown} di ${data.total} chunk · varianza conservata dagli assi PCA`}>
+            <span><b>{data.dimension}</b> dim</span>
+            <span><b>{data.shown < data.total ? `${data.shown}/${data.total}` : data.total}</b> chunk</span>
+            {files.length > 0 && <span><b>{files.length}</b> file</span>}
+            <i className="espace-summary-break" />
+            {data.explained.map((value, i) => <span key={i}>PC{i + 1} <b>{percent(value)}</b></span>)}
+          </div>
           {data.query && <details className="espace-panel" open>
-            <summary>Vicini della domanda{data.query.group && <span className="muted"> · {data.query.group}</span>}</summary>
+            <summary><ChevronRight size={14} className="espace-chevron" />Vicini della domanda{data.query.group && <span className="muted"> · {data.query.group}</span>}</summary>
             <ul className="espace-nearest">{data.query.nearest.map(item => { const near = data.points[item.index]; return <li key={item.index}><button type="button" className={pinned === item.index ? "active" : ""} title={`${near.path}:${near.lines}${near.section ? ` · ${near.section}` : ""}`} onPointerEnter={() => setHover(item.index)} onPointerLeave={() => setHover(null)} onClick={() => setPinned(current => current === item.index ? null : item.index)}><b>{percent(item.similarity)}</b><span>{fileName(near.path)}</span><span className="muted">{near.lines}</span></button></li>; })}</ul>
           </details>}
           {data.groups && <details className="espace-panel">
-            <summary title={data.groups.note || undefined}>{data.groups.title}</summary>
+            <summary title={data.groups.note || undefined}><ChevronRight size={14} className="espace-chevron" />{data.groups.title}</summary>
             {data.groups.metrics.length > 0 && <dl className="espace-stats">{data.groups.metrics.map(metric => <div key={metric.label} title={metric.hint}><dt>{metric.label}</dt><dd>{metric.value}</dd></div>)}</dl>}
             {(data.groups.wrong?.some(Boolean) || data.groups.second?.some(label => label >= 0)) && <div className="espace-spread-actions">
               <label title="Anelli sugli estratti classificati male"><input type="checkbox" checked={showRings} onChange={event => setShowRings(event.target.checked)} /> Bad classification</label>
@@ -242,14 +242,14 @@ export function EmbeddingSpace({ standalone = false, onClose }: { standalone?: b
             <ul className="espace-legend">{legend.map(item => <li key={item.label} title={item.name}><i style={{ background: groupColor(item.label) }} /><span>{item.name}</span><span className="muted">{item.count}</span></li>)}</ul>
           </details>}
           {files.length > 0 && <details className="espace-panel">
-            <summary>Documenti e dispersione</summary>
+            <summary><ChevronRight size={14} className="espace-chevron" />Documenti e dispersione</summary>
             <div className="espace-spread-actions">
               <button type="button" onClick={() => setExcluded(new Set())}>Tutti</button>
               <button type="button" onClick={() => setExcluded(new Set(files.map(file => file.path)))}>Nessuno</button>
               <label title="Mostra centro ed ellissoide della selezione nella vista 3D"><input type="checkbox" checked={showSpread} onChange={event => setShowSpread(event.target.checked)} /> Ellissoide</label>
             </div>
             <details className="espace-subpanel">
-              <summary>Documenti <span className="muted">{files.length - files.filter(file => excluded.has(file.path)).length}/{files.length}</span></summary>
+              <summary><ChevronRight size={13} className="espace-chevron" />Documenti <span className="muted">{files.length - files.filter(file => excluded.has(file.path)).length}/{files.length}</span></summary>
               <ul className="espace-files">{files.map(file => <li key={file.path}><label title={file.path}><input type="checkbox" checked={!excluded.has(file.path)} onChange={() => toggleFile(file.path)} /><span>{fileName(file.path)}</span><span className="muted">{file.count}</span></label></li>)}</ul>
             </details>
             {selection?.stats && <>

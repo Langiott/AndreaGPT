@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CircuitBoard, Cpu, HardDrive, MemoryStick, Thermometer } from "lucide-react";
+import { CircuitBoard, Cpu, OctagonX, PackageMinus, RotateCw, HardDrive, MemoryStick, Thermometer } from "lucide-react";
 import type { SystemHistoryPoint, SystemHost, SystemSnapshot } from "../../backend/diagnostics/system";
 import "./system-panel.css";
 
@@ -127,6 +127,7 @@ export function SystemPanel({ selectedModel }: { selectedModel?: string }) {
       </section>}
       {host.temperatures.length > 1 && <section className="system-card system-details"><h3>Sensori</h3><ul>{host.temperatures.map(item => <li key={item.id}><span>{item.label}</span><strong>{gb.format(item.celsius)} °C</strong></li>)}</ul></section>}
     </>}
+    <SystemActions />
     <section className="system-card system-details">
       <h3>Modelli AI</h3>
       <dl><dt>Selezionato nella chat</dt><dd>{selectedModel || "—"}</dd>
@@ -134,4 +135,30 @@ export function SystemPanel({ selectedModel }: { selectedModel?: string }) {
       </dl>
     </section>
   </div>;
+}
+
+function SystemActions() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  async function run(key: string, url: string, describe: (data: any) => string, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(key); setNote("");
+    try {
+      const response = await fetch(url, { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setNote(describe(data));
+      if (key === "restart") setTimeout(() => window.location.reload(), 12_000);
+    } catch (error) { setNote(error instanceof Error ? error.message : "Operazione non riuscita."); }
+    finally { if (key !== "restart") setBusy(null); }
+  }
+  return <section className="system-card system-actions">
+    <h3>Controlli</h3>
+    <div>
+      <button type="button" disabled={Boolean(busy)} onClick={() => run("stop", "/api/system/stop-work", data => data.brainIndexing ? "Indicizzazione Brain fermata." : "Nessun lavoro pesante in corso.")}><OctagonX size={15} />Ferma lavori</button>
+      <button type="button" disabled={Boolean(busy)} onClick={() => run("unload", "/api/system/unload-models", data => data.total ? `Scaricati ${data.unloaded.length}/${data.total} modelli.` : "Nessun modello caricato.")}><PackageMinus size={15} />Scarica modelli</button>
+      <button type="button" disabled={Boolean(busy)} onClick={() => run("restart", "/api/system/restart", () => "Riavvio in corso…", "Riavviare AndreaGPT? I lavori in corso vengono interrotti.")}><RotateCw size={15} />Riavvia</button>
+    </div>
+    {note && <small role="status">{note}</small>}
+  </section>;
 }

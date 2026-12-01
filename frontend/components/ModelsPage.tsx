@@ -1,12 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowLeft, Search } from "lucide-react";
 import type { ModelInfo } from "../types/types";
 import "./models-page.css";
 
 type Props = { models: ModelInfo[]; selectedId: string | null; onSelect: (id: string | null) => void };
 type RankRow = { rank:number; model:string; creator:string; sourceType:string; overallScore:number; evidenceStatus:string; interval90Lower?:number; interval90Upper?:number; coding?:number; agentic?:number; reasoning?:number; knowledge?:number; math?:number; multimodalGrounded?:number; multilingual?:number; instructionFollowing?:number; inputPrice?:number; outputPrice?:number };
-import leaderboard from "../data/benchlm-leaderboard.csv?raw";
-const rows: RankRow[] = leaderboard.trim().split(/\r?\n/).slice(1).map(line => { const cells = line.match(/(?:"([^"]*(?:""[^"]*)*)"|([^,]*))(?:,|$)/g)?.map(cell => cell.replace(/,$/, "").replace(/^"|"$/g, "").replace(/""/g, '"')) ?? []; const n=(i:number)=>cells[i] ? Number(cells[i]) : undefined; return {rank:n(0)!,model:cells[1],creator:cells[2],sourceType:cells[3],overallScore:n(4)!,evidenceStatus:cells[5],interval90Lower:n(6),interval90Upper:n(7),coding:n(8),agentic:n(9),reasoning:n(10),knowledge:n(11),math:n(12),multimodalGrounded:n(13),multilingual:n(14),instructionFollowing:n(15),inputPrice:n(16),outputPrice:n(17)}; });
+type ApiRow = { rank:number; model:string; creator:string; sourceType:string; overallScore:number; evidenceStatus:string; categoryScores?: Record<string, number | null>; interval90?: { lower:number; upper:number }; inputPrice?:number|null; outputPrice?:number|null };
+let rows: RankRow[] = [];
+const toRow = (r: ApiRow): RankRow => { const c = r.categoryScores ?? {}; const v = (k: string) => c[k] ?? undefined; return { rank:r.rank, model:r.model, creator:r.creator, sourceType:r.sourceType, overallScore:r.overallScore, evidenceStatus:r.evidenceStatus, interval90Lower:r.interval90?.lower, interval90Upper:r.interval90?.upper, coding:v("coding"), agentic:v("agentic"), reasoning:v("reasoning"), knowledge:v("knowledge"), math:v("math"), multimodalGrounded:v("multimodalGrounded"), multilingual:v("multilingual"), instructionFollowing:v("instructionFollowing"), inputPrice:r.inputPrice ?? undefined, outputPrice:r.outputPrice ?? undefined }; };
 function normalized(value: string) { return value.toLowerCase().replace(/\(locale\)/g, "").replace(/[^a-z0-9]/g, ""); }
 function findLeaderboard(model: ModelInfo) {
   const id = normalized(model.id.split(/[/:]/).at(-1) ?? model.id);
@@ -68,7 +70,20 @@ const publicEstimates: Record<string, { params: string; context: string; weights
 function leaderboardSpecs(row: RankRow, installed?: ModelInfo) {
   if (installed) { const spec = blueprint(installed); return { params: spec.size, context: spec.context, weights: spec.weights, estimate: spec.estimate }; }
   const estimate = publicEstimates[normalized(row.model)];
-  return estimate ?? { params: "—", context: "—", weights: row.sourceType.toLowerCase().includes("open") ? "Open" : "Closed", estimate: false };
+  return estimate ?? roughEstimate(row);
+}
+// Stima generica quando il modello non è nella tabella: dimensione dichiarata nel nome, altrimenti fascia per punteggio.
+function roughEstimate(row: RankRow) {
+  const open = row.sourceType.toLowerCase().includes("open");
+  const name = row.model.toLowerCase();
+  const total = name.match(/(\d+(?:\.\d+)?)\s*b\b/)?.[1];
+  const active = name.match(/a(\d+(?:\.\d+)?)\s*b\b/)?.[1];
+  const s = row.overallScore;
+  const small = /\b(mini|nano|lite|flash[- ]?lite|haiku|small|tiny)\b/.test(name);
+  const tier = small ? "100B / 10B attivi*" : s >= 80 ? "1.5T / 70B attivi*" : s >= 70 ? "1T / 40B attivi*" : s >= 60 ? "500B / 30B attivi*" : s >= 50 ? "200B / 20B attivi*" : "70B*";
+  const params = total ? `${total}B${active ? ` / ${active}B attivi` : ""}` : tier;
+  const context = /gemini/.test(name) ? "1M*" : /gpt|claude/.test(name) ? (s >= 70 ? "1M*" : "200K*") : /grok/.test(name) ? "2M*" : open ? "128K*" : "256K*";
+  return { params, context, weights: open ? "Open" : "Closed", estimate: true };
 }
 const installedRankings = (models: ModelInfo[]) => models.map(model => ({ model, match: findLeaderboard(model) }));
 function blueprint(model: ModelInfo) {
@@ -88,23 +103,36 @@ function blueprint(model: ModelInfo) {
 export function ModelsPage({ models, selectedId, onSelect }: Props) {
   const [query, setQuery] = useState("");
   const [leaderboardQuery, setLeaderboardQuery] = useState("");
+  const [, setLoaded] = useState(0);
+  const [updated, setUpdated] = useState("");
+  const [loadError, setLoadError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/models/leaderboard", { signal: controller.signal, cache: "no-store" })
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data?.error ?? "Classifica non disponibile."); return data as { lastUpdated?: string; models: ApiRow[] }; })
+      .then(data => { rows = data.models.map(toRow); setUpdated(data.lastUpdated ?? ""); setLoadError(""); setLoaded(Date.now()); })
+      .catch(error => { if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Classifica non disponibile."); });
+    return () => controller.abort();
+  }, []);
   const ordered = useMemo(() => [...models].sort((a, b) => a.name.localeCompare(b.name, "it")), [models]);
   const selected = ordered.find(model => model.id === selectedId);
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => { setHeaderSlot(document.getElementById("models-header-slot")); }, [selectedId]);
+  const search = <label className="models-header-search"><Search size={15}/><input value={leaderboardQuery} onChange={event => setLeaderboardQuery(event.target.value)} placeholder="Cerca classificazione" aria-label="Cerca nella classifica generale"/></label>;
   const filtered = rows.filter(model => `${model.model} ${model.creator}`.toLowerCase().includes(leaderboardQuery.toLowerCase()));
   if (selected) {
     const spec = blueprint(selected);
     return <div className="models-page">
-      <div className="model-blueprint"><div className="model-blueprint-title"><div><h2>{selected.name}</h2></div></div>
+      <div className="model-blueprint">
         <dl><div><dt>Architettura</dt><dd>{spec.architecture}</dd><dt>Provider</dt><dd>{selected.provider}</dd></div><div><dt>Parametri</dt><dd>{spec.size}</dd><dt>Contesto</dt><dd>{spec.context}</dd></div><div><dt>Pesi</dt><dd>{spec.weights}</dd><dt>Accesso</dt><dd>{spec.price}</dd></div><div><dt>Quantizzazione</dt><dd>{spec.quant}</dd><dt>Token/s medi</dt><dd>—</dd></div><div><dt>KiloBench · task risolti</dt><dd>—</dd><dt>Stime</dt><dd>{spec.estimate ? "* Stima da modelli Open Weights comparabili" : "Dati dichiarati dove disponibili"}</dd></div><div><dt>Competenze</dt><dd>{selected.tags.join(" · ") || "—"}</dd></div></dl>
-        <p>{selected.description}</p>
       </div>
     </div>;
   }
-  return <div className="models-page"><section className="models-leaderboard">
-      <div className="models-list-heading leaderboard-heading"><strong>Classifica generale <span>({rows.length})</span></strong><label><Search size={15}/><input value={leaderboardQuery} onChange={event => setLeaderboardQuery(event.target.value)} placeholder="Cerca classificazione" aria-label="Cerca nella classifica generale"/></label></div>
-      <div className="models-table-scroll"><table className="models-rank-table"><thead><tr><th>#</th><th>Modello</th><th>Punteggio</th><th>Parametri</th><th>Contesto</th><th>Pesi</th><th>Creator</th><th>AG</th><th>CO</th><th>RE</th><th>KN</th><th>MA</th><th>MM</th><th>ML</th><th>IF</th></tr></thead><tbody>{filtered.map(row => { const candidate = ordered.find(model => normalized(model.name) === normalized(row.model) || normalized(model.id.split(/[/:]/).at(-1) ?? model.id) === normalized(row.model)); const spec = leaderboardSpecs(row, candidate); return <tr key={`${row.rank}-${row.model}`} className="is-clickable" tabIndex={0} title={candidate ? "Apri blueprint" : "Apri benchmark BenchLM"} onClick={() => candidate && onSelect(candidate.id)} onKeyDown={event => { if(candidate && (event.key==="Enter" || event.key===" ")) { event.preventDefault(); onSelect(candidate.id); } }}><td>{row.rank}</td><td><strong>{row.model}</strong><small>{row.evidenceStatus}</small></td><td className="rank-score">{row.overallScore.toFixed(1)}</td><td>{spec.params}</td><td>{spec.context}</td><td>{spec.weights}</td><td>{row.creator}</td><td>{row.agentic ?? "—"}</td><td>{row.coding ?? "—"}</td><td>{row.reasoning ?? "—"}</td><td>{row.knowledge ?? "—"}</td><td>{row.math ?? "—"}</td><td>{row.multimodalGrounded ?? "—"}</td><td>{row.multilingual ?? "—"}</td><td>{row.instructionFollowing ?? "—"}</td></tr>; })}</tbody></table></div>
+  return <div className="models-page">{headerSlot && createPortal(search, headerSlot)}<section className="models-leaderboard">
+      <div className="models-list-heading leaderboard-heading"><strong>Classifica generale <span>({rows.length}){updated ? ` · ${updated}` : ""}{loadError ? ` · ${loadError}` : ""}</span></strong>{!headerSlot && search}</div>
+      <div className="models-table-scroll"><table className="models-rank-table"><thead><tr><th>#</th><th>Modello</th><th>Punteggio</th><th>Parametri</th><th>Contesto</th><th>Pesi</th><th>Creator</th><th>AG</th><th>CO</th><th>RE</th><th>KN</th><th>MA</th><th>MM</th><th>ML</th><th>IF</th></tr></thead><tbody>{filtered.map(row => { const candidate = ordered.find(model => normalized(model.name) === normalized(row.model) || normalized(model.id.split(/[/:]/).at(-1) ?? model.id) === normalized(row.model)); const spec = leaderboardSpecs(row, candidate); return <tr key={`${row.rank}-${row.model}`} className="is-clickable" tabIndex={0} title={candidate ? "Apri blueprint" : "Apri benchmark BenchLM"} onClick={() => candidate && onSelect(candidate.id)} onKeyDown={event => { if(candidate && (event.key==="Enter" || event.key===" ")) { event.preventDefault(); onSelect(candidate.id); } }}><td>{row.rank}</td><td>{row.model}</td><td className="rank-score">{row.overallScore.toFixed(1)}</td><td>{spec.params}</td><td>{spec.context}</td><td>{spec.weights}</td><td>{row.creator}</td><td>{row.agentic ?? "—"}</td><td>{row.coding ?? "—"}</td><td>{row.reasoning ?? "—"}</td><td>{row.knowledge ?? "—"}</td><td>{row.math ?? "—"}</td><td>{row.multimodalGrounded ?? "—"}</td><td>{row.multilingual ?? "—"}</td><td>{row.instructionFollowing ?? "—"}</td></tr>; })}</tbody></table></div>
       <div className="models-list-heading installed-heading"><strong>I miei modelli <span>({ordered.length})</span></strong><label><Search size={15}/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Cerca modello" aria-label="Cerca modelli installati"/></label></div>
-      <div className="models-installed-scroll"><div className="models-installed-list">{installedRankings(ordered).filter(({model}) => `${model.name} ${model.id} ${model.provider}`.toLowerCase().includes(query.toLowerCase())).map(({model,match}) => <button type="button" key={model.id} onClick={() => onSelect(model.id)}><span className="models-rank">{match ? `#${match.rank}` : "·"}</span><span className="models-name"><strong>{model.name}</strong><small>{model.provider} · {model.tags.join(" · ")}</small></span><span className="models-score">{match?.overallScore.toFixed(1) ?? "—"}</span><span className="models-open">›</span></button>)}{!ordered.length && <p>Nessun modello installato.</p>}</div></div>
+      <div className="models-installed-scroll"><div className="models-installed-list">{installedRankings(ordered).filter(({model}) => `${model.name} ${model.id} ${model.provider}`.toLowerCase().includes(query.toLowerCase())).map(({model,match}) => <button type="button" key={model.id} onClick={() => onSelect(model.id)}><span className="models-rank">{match ? `#${match.rank}` : "NC"}</span><span className="models-name"><strong>{model.name}</strong><small>{model.provider} · {model.tags.join(" · ")}</small></span><span className="models-score">{match?.overallScore.toFixed(1) ?? "NC"}</span><span className="models-open">›</span></button>)}{!ordered.length && <p>Nessun modello installato.</p>}</div></div>
     </section>
   </div>;
 }

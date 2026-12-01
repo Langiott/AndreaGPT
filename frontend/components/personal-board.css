@@ -76,9 +76,9 @@
 :is(.personal-board, .office-editor-dialog) button.office-primary, .office-tabs button[aria-pressed="true"] { color: var(--office-paper); background: var(--office-accent-fill); border-color: var(--office-accent); white-space: nowrap; }
 .office-tabs, .office-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .office-navigation { display: flex; align-items: center; gap: 5px; min-width: 0; }
-.office-navigation > button { flex: 0 0 auto; padding-inline: 4px; }
+.office-navigation > button { display: none; }
 .office-navigation .office-tabs { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; overflow-x: auto; }
-.office-navigation .office-tabs > button { flex: 0 0 auto; white-space: nowrap; }
+.office-navigation .office-tabs > button { flex: 1 0 auto; justify-content: center; white-space: nowrap; }
 .office-log-tools { align-items: center; }
 .personal-board .office-log-tools select { width: auto; max-width: 100%; }
 .office-toolbar button[aria-pressed="true"], .office-log-tools button[aria-pressed="true"] { color: var(--office-paper); background: var(--office-accent-fill); border-color: var(--office-accent); }
@@ -373,5 +373,5 @@
 .office-project-reader .brain-document-heading { justify-content: flex-start; }
 .office-project-reader .brain-document-content img { display: block; width: 100%; max-width: 100%; height: auto; margin: 12px 0; border-radius: 8px; background: rgba(127,127,127,.08); }
 @media (min-width: 851px) {
-  .modal.personal-board-modal:has(.office-project-reader) { width: 100%; height: calc(100dvh - 40px); }
+  .modal.personal-board-modal:has(.office-project-reader) { width: min(1040px, 100%); height: calc(100dvh - 40px); }
 }

@@ -14,6 +14,7 @@ import { cloudTransport, ollamaTransport, paths, settings } from "./config/confi
 import { localOllamaUrl } from "./utils/local";
 import { createOffice, modelInstructions, OfficeError } from "./office/office";
 import { chatOfficeText, explicitWebSearch, isOfficeReply } from "./office/chat_actions";
+import { collectionChat, officeQuick } from "./office/collection_chat";
 import { readPageForNote } from "./office/web_note";
 import { privateAccess } from "./private_access";
 import { catalogPhotoSchema, entrySchema, localDay, planSchema, operationSchema, priceCandidate, priceSchema, requestSchema } from "./office/office_schema";
@@ -1349,6 +1350,22 @@ function projectHeading(text: string, fallback: string) {
   const heading = /^\s*#\s+(.+?)\s*$/m.exec(text)?.[1]?.replace(/[#*_`]/g, "").trim();
   return heading || fallback.replace(/[_-]+/g, " ").trim();
 }
+// Classifica BenchLM pubblica (max 200 righe per richiesta), in cache 30 minuti.
+let benchlmCache: { at: number; data: unknown } | undefined;
+app.get("/api/models/leaderboard", async (_request, response) => {
+  if (benchlmCache && Date.now() - benchlmCache.at < 30 * 60_000) return response.json(benchlmCache.data);
+  try {
+    const upstream = await fetch("https://benchlm.ai/api/data/leaderboard?limit=200", { signal: AbortSignal.timeout(20_000) });
+    if (!upstream.ok) throw new Error(`BenchLM ha risposto ${upstream.status}`);
+    const data = await upstream.json();
+    benchlmCache = { at: Date.now(), data };
+    response.json(data);
+  } catch (error) {
+    if (benchlmCache) return response.json(benchlmCache.data);
+    response.status(502).json({ error: error instanceof Error ? error.message : "Classifica non disponibile." });
+  }
+});
+
 app.get("/api/brain/projects", async (_request, response) => {
   try {
     const entries = await fs.readdir(brainProjectsRoot, { withFileTypes: true });
@@ -1774,6 +1791,33 @@ app.get("/api/system", async (_request, response) => {
   response.json(await getSystemSnapshot(outputRoot, ollamaBase));
 });
 
+app.post("/api/system/stop-work", async (_request, response) => {
+  const brain = brainInstance ? await brainModule() : undefined;
+  response.json({ brainIndexing: brain ? brain.stopIndexing() : false });
+});
+
+app.post("/api/system/unload-models", async (_request, response) => {
+  try {
+    const ps = await upstreamFetch(`${ollamaBase}/api/ps`, { signal: AbortSignal.timeout(10_000) });
+    if (!ps.ok) throw new Error(`Ollama HTTP ${ps.status}`);
+    const models = ((await ps.json()) as { models?: { name: string }[] }).models?.map(model => model.name) ?? [];
+    const unloaded: string[] = [];
+    for (const model of models) {
+      const body = JSON.stringify({ model, keep_alive: 0 });
+      const generate = await upstreamFetch(`${ollamaBase}/api/generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+      const ok = generate?.ok || (await upstreamFetch(`${ollamaBase}/api/embed`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, input: "", keep_alive: 0 }), signal: AbortSignal.timeout(30_000) }).catch(() => undefined))?.ok;
+      if (ok) unloaded.push(model);
+    }
+    response.json({ unloaded, total: models.length });
+  } catch (error) { response.status(503).json({ error: error instanceof Error ? error.message : "Ollama non raggiungibile." }); }
+});
+
+app.post("/api/system/restart", (_request, response) => {
+  response.json({ restarting: true });
+  // Docker (restart: unless-stopped) fa ripartire il container.
+  setTimeout(() => process.exit(0), 500);
+});
+
 app.get("/api/mainboard", async (_request, response) => {
   if (!isMainboardMonitoringActive()) { response.status(403).json({ error: "Mainboard chiusa: raccolta non attiva." }); return; }
   const comfyUrl = process.env.COMFYUI_URL || "http://127.0.0.1:8188";
@@ -1966,6 +2010,32 @@ app.post("/api/chat", async (request, response) => {
     response.append("Set-Cookie", `${privacyCookie}; HttpOnly; SameSite=Strict; Path=/api/chat; Max-Age=86400`);
     if (!usesOllama || effectiveWebSearch) { response.status(403).json({ error: "Conversazione Brain privata: cloud e ricerca web bloccati anche dopo la disattivazione di Brain." }); return; }
     localOllamaUrl(ollamaBase);
+  }
+  // Collezioni: risposta immediata dai dati veri, senza modello (anche nelle conversazioni private: è tutto locale).
+  if (!effectiveBrain && !effectiveWebSearch) {
+    const last = [...parsed.data.messages].reverse().find((m) => m.role === "user");
+    const parts = typeof last?.content === "string" ? [{ type: "text" as const, text: last.content }] : last?.content ?? [];
+    const text = parts.flatMap((p) => p.type === "text" ? [p.text] : []).join("\n");
+    const images = parts.flatMap((p) => {
+      if (p.type !== "image_url") return [];
+      const match = /^data:(image\/[\w.+-]+);base64,(.+)$/s.exec(p.image_url.url);
+      return match ? [{ mime: match[1], bytes: Buffer.from(match[2], "base64") }] : [];
+    });
+    let reply: string | null = null;
+    try { reply = text.length <= 600 || images.length ? collectionChat(images.length ? text : extractSearchQuery([last!]) || text, images, office.collections) : null;
+      if (!reply && !images.length && text.length <= 300) { const snap = office.snapshot(); reply = officeQuick(text, snap.entries as never, snap.today); } }
+    catch (error) { reply = error instanceof Error ? error.message : "Operazione non riuscita."; }
+    if (reply) {
+      response.status(200);
+      response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      response.setHeader("Cache-Control", "no-cache, no-transform");
+      trace.add({ stage: "router", status: "info", message: "Risposta dalle collezioni.", details: { text: text.slice(0, 120) } });
+      response.write(`data: ${JSON.stringify({ officeAction: true })}\n\n`);
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: reply } }] })}\n\n`);
+      response.end("data: [DONE]\n\n");
+      traceOutcome = "ok";
+      return;
+    }
   }
   // Azioni personali (collezioni, abbonamenti, note, riassunti): eseguite dall'ufficio, non dal modello di chat.
   if (!effectiveBrain && !effectiveWebSearch && !wasPrivate) {

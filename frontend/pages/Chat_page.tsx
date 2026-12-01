@@ -446,6 +446,27 @@ export default function App() {
     setNoticeUnread(count => count + 1);
     notifyDone(work.label, workOutcome(work), () => openWorkSection(work.section));
   });
+  // Promemoria: nel giorno di un appuntamento la chat lo ricorda una volta (ricontrolla ogni 10 minuti).
+  useEffect(() => {
+    const remind = async () => {
+      try {
+        const response = await fetch("/api/office", { cache: "no-store" });
+        if (!response.ok) return;
+        const office = await response.json() as { today: string; entries: { id: string; kind: string; title: string; day?: string; time?: string }[] };
+        const due = office.entries.filter(entry => entry.kind === "appointment" && entry.day === office.today);
+        let seen: string[] = [];
+        try { seen = JSON.parse(localStorage.getItem("appointment-reminded") || "[]"); } catch { /* storage non disponibile */ }
+        const fresh = due.filter(entry => !seen.includes(`${entry.id}:${entry.day}`));
+        if (!fresh.length) return;
+        const text = fresh.sort((a, b) => (a.time ?? "").localeCompare(b.time ?? "")).map(entry => `• ${entry.title}${entry.time ? ` alle ${entry.time}` : ""}`).join("\n");
+        setMessages(current => [...current, { id: createId(), role: "assistant", content: `Promemoria di oggi\n${text}` }]);
+        try { localStorage.setItem("appointment-reminded", JSON.stringify([...seen, ...fresh.map(entry => `${entry.id}:${entry.day}`)].slice(-200))); } catch { /* storage non disponibile */ }
+      } catch { /* ufficio non raggiungibile: si riprova al prossimo giro */ }
+    };
+    void remind();
+    const timer = window.setInterval(() => void remind(), 10 * 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [operationSeconds, setOperationSeconds] = useState(0);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -2468,7 +2489,7 @@ export default function App() {
     <div className="topbar-actions">
       <button type="button" className="icon-button topbar-quick-refresh topbar-bell" onClick={() => { setNoticeHistoryOpen(open => !open); setNoticeUnread(0); }} aria-label="Storico notifiche" aria-expanded={noticeHistoryOpen} title="Notifiche"><Bell size={17} />{noticeUnread > 0 && <span className="topbar-bell-dot">{noticeUnread}</span>}</button>
       {noticeHistoryOpen && <div className="notice-history" role="dialog" aria-label="Storico notifiche">
-        <div className="notice-history-head"><strong>Notifiche</strong>{noticeHistory.length > 0 && <button type="button" onClick={() => setNoticeHistory([])} aria-label="Svuota storico"><Trash2 size={15} /></button>}</div>
+        <div className="notice-history-head"><strong>Notifiche</strong><button type="button" onClick={event => { event.stopPropagation(); setNoticeHistory([]); }} disabled={!noticeHistory.length} aria-label="Svuota storico"><Trash2 size={15} /></button></div>
         {noticeHistory.length ? noticeHistory.map(work => <button type="button" key={work.id} className="notice-history-item" onClick={() => { setNoticeHistoryOpen(false); openWorkSection(work.section); }}><strong>{work.label}</strong><small>{workOutcome(work)} · {new Date(work.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</small></button>) : <p>Nessuna notifica</p>}
       </div>}
       <button type="button" className="icon-button topbar-quick-refresh" onClick={refreshChatPage} disabled={refreshDisabled} aria-label="Aggiorna pagina" title="Aggiorna"><RefreshCw size={17} /></button>
@@ -2757,7 +2778,6 @@ export default function App() {
       {detailsOpen && selectedModel && (
         <Modal title="Informazioni modello" className="fit-modal" onClose={() => setDetailsOpen(false)}>
           <div className="model-detail-head"><span className="provider-avatar large">{selectedModel.provider[0].toUpperCase()}</span><div><h2>{selectedModel.name}</h2><code>{selectedModel.id}</code></div></div>
-          <p className="detail-description">{selectedModel.description}</p>
           <dl className="detail-grid"><div><dt>Provider</dt><dd>{selectedModel.provider}</dd></div><div><dt>Contesto</dt><dd>{selectedModel.context ?? "Vedi model card"}</dd></div></dl>
           <div className="tag-list">{selectedModel.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
           {!isOllama && <a className="external-link" href={selectedModel.providerId === "openrouter" ? `https://openrouter.ai/${selectedModel.id}` : `https://build.nvidia.com/${selectedModel.id}`} target="_blank" rel="noreferrer">Apri la model card ↗</a>}
@@ -2773,7 +2793,7 @@ export default function App() {
         setPersonalBoardView(null);
       }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><PersonalBoard key={`${personalBoardView}:${personalBoardLocation}`} models={visibleModels} startInChat={personalBoardView === "chat"}
         backgroundImages={appearance.pictures.map(picture => ({ id: picture.id, url: picture.url }))} backgroundPinnedId={appearance.preferences.pinned} /></Suspense></Modal>}
-      {modelsPageOpen && <Modal title={<span className="models-modal-title">{modelsPageSelectedId ? (visibleModels.find(model => model.id === modelsPageSelectedId)?.name ?? "MODELLO") : "BENCH · CLASSIFICA GENERALE"}</span>} icon={<Cpu size={17} />} className="fit-modal models-page-modal" mobilePage wide onBack={modelsPageSelectedId ? () => setModelsPageSelectedId(null) : undefined} onClose={() => { setModelsPageOpen(false); setModelsPageSelectedId(null); }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><ModelsPage models={visibleModels} selectedId={modelsPageSelectedId} onSelect={setModelsPageSelectedId} /></Suspense></Modal>}
+      {modelsPageOpen && <Modal title={<span className={`models-modal-title${modelsPageSelectedId ? " is-model" : ""}`}>{modelsPageSelectedId ? (visibleModels.find(model => model.id === modelsPageSelectedId)?.name ?? "MODELLO") : "BENCH · CLASSIFICA GENERALE"}</span>} icon={<Cpu size={17} />} className="fit-modal models-page-modal" mobilePage wide headerSlot={modelsPageSelectedId ? undefined : "models-header-slot"} onBack={modelsPageSelectedId ? () => setModelsPageSelectedId(null) : undefined} onClose={() => { setModelsPageOpen(false); setModelsPageSelectedId(null); }}><Suspense fallback={<div className="thinking">Caricamento…</div>}><ModelsPage models={visibleModels} selectedId={modelsPageSelectedId} onSelect={setModelsPageSelectedId} /></Suspense></Modal>}
       {socialOpen && <Modal title="Social" icon={<Bookmark size={17} />} className="fit-modal social-modal" headerSlot="social-modal-actions" mobilePage wide onClose={() => setSocialOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><SocialPanel onStart={askNotifyPermission} /></Suspense></Modal>}
       {candidatureOpen && <Modal title="Candidature" icon={<Briefcase size={17} />} className="fit-modal" wide onClose={() => setCandidatureOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CandidaturePanel /></Suspense></Modal>}
       {codeOpen && <Modal title="Code" icon={<Code2 size={17} />} className="fit-modal code-modal" mobilePage wide onClose={() => setCodeOpen(false)}><Suspense fallback={<div className="thinking">Caricamento…</div>}><CodePanel /></Suspense></Modal>}
@@ -2814,7 +2834,7 @@ export default function App() {
         {researchLoading && !researchResult?.article ? <div className="newspaper-loading" role="status" aria-live="polite"><span className="operation-pulse" /><strong>Operazione attiva · {formatElapsed(researchSeconds)}</strong><span>{researchProgress ? `Redazione articoli · ${researchProgress.total} fonti` : "Ricerca fonti…"}</span></div> : researchResult ? (() => { const pages = researchPages(researchResult.article); const page = Math.min(researchPage, pages.length - 1); return <div className="newspaper-reader"><button className="newspaper-arrow left" aria-label="Pagina precedente" disabled={page === 0} onClick={() => setResearchPage(current => Math.max(0, current - 1))}><ChevronLeft size={25} /></button><article className="newspaper"><div className="newspaper-masthead"><span>ANDREAGPT · EDIZIONE TECNICA</span><small>{researchResult.date ?? new Date().toLocaleDateString("it-IT")}</small></div><Suspense fallback={<p>{pages[page]}</p>}><NewspaperMarkdown content={pages[page]} /></Suspense>{page === pages.length - 1 && researchResult.sources.length > 0 && <footer className="newspaper-sources"><strong>Fonti consultate</strong>{researchResult.sources.map(source => <a key={source.id} href={source.url} target="_blank" rel="noreferrer">[{source.id}] {source.title}</a>)}</footer>}<div className="newspaper-page-number">Pagina {page + 1} / {pages.length}</div></article><button className="newspaper-arrow right" aria-label="Pagina successiva" disabled={page === pages.length - 1} onClick={() => setResearchPage(current => Math.min(pages.length - 1, current + 1))}><ChevronRight size={25} /></button></div>; })() : <div className="newspaper-empty"><strong>Scegli un’edizione</strong><span>AndreaGPT userà solo le fonti trovate e produrrà un articolo per fonte.</span></div>}
       </Modal>}
       {renameDialog && <Modal title="Rinomina conversazione" compact onClose={() => setRenameDialog(null)}><label className="dialog-field">Nome conversazione<input autoFocus maxLength={60} value={renameDialog.title} onChange={event => setRenameDialog({ ...renameDialog, title: event.target.value })} /></label><div className="dialog-actions"><button className="secondary-action" onClick={() => setRenameDialog(null)}>Annulla</button><button className="primary-action" onClick={() => { const title = renameDialog.title.trim(); if (title) setConversations(current => current.map(item => item.id === renameDialog.id ? { ...item, title, customTitle: true } : item)); setRenameDialog(null); }}>Salva</button></div></Modal>}
-      {embeddingOpen && <Suspense fallback={<div className="thinking">Caricamento EmbeddingSpace…</div>}><EmbeddingSpace onClose={() => setEmbeddingOpen(false)} /></Suspense>}
+      {embeddingOpen && <Suspense fallback={<div className="thinking">Caricamento Vettore3d…</div>}><EmbeddingSpace onClose={() => setEmbeddingOpen(false)} /></Suspense>}
       {brainGraphOpen && <Suspense fallback={<div className="thinking">Caricamento grafo…</div>}><BrainGraph onClose={() => setBrainGraphOpen(false)} onUse={(source) => { setBrainSource(source); setBrainEnabled(true); setBrainGraphOpen(false); }} /></Suspense>}
 
 
@@ -3122,7 +3142,7 @@ function AppBrand({ onHome }: { onHome: () => void }) {
   return <button type="button" className="app-brand" aria-label="AndreaGPT, pagina iniziale" title="Pagina iniziale" onClick={onHome}><img src="/andreagpt-app-192.png" alt="" width={32} height={32} /><strong>AndreaGPT</strong></button>;
 }
 
-function Modal({ title, icon, ariaLabel, onClose, onBack, children, headerSlot, actions, footer, wide = false, compact = false, mobilePage = false, hideBack = compact, closeOnBackdrop = true, className = "" }: { title: React.ReactNode; icon?: React.ReactNode; ariaLabel?: string; onClose: () => void; onBack?: () => void; children: React.ReactNode; headerSlot?: string; actions?: React.ReactNode; footer?: React.ReactNode; wide?: boolean; compact?: boolean; mobilePage?: boolean; hideBack?: boolean; closeOnBackdrop?: boolean; className?: string }) {
+function Modal({ title, icon, ariaLabel, onClose, onBack, children, headerSlot, actions, footer, wide = false, compact = false, mobilePage = false, hideBack = false, closeOnBackdrop = true, className = "" }: { title: React.ReactNode; icon?: React.ReactNode; ariaLabel?: string; onClose: () => void; onBack?: () => void; children: React.ReactNode; headerSlot?: string; actions?: React.ReactNode; footer?: React.ReactNode; wide?: boolean; compact?: boolean; mobilePage?: boolean; hideBack?: boolean; closeOnBackdrop?: boolean; className?: string }) {
   return <div className={`modal-backdrop${compact ? " compact-backdrop" : ""}${mobilePage ? " mobile-page-backdrop" : ""}`} onClick={(event) => { if (closeOnBackdrop && event.target === event.currentTarget) onClose(); }}>
     <section className={`modal ${wide ? "wide" : ""} ${compact ? "compact-modal" : ""} ${className}`} role="dialog" aria-modal="true" aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)} onClick={(event) => event.stopPropagation()}>
       <header>
